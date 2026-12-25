@@ -23,7 +23,7 @@ impl Workspace {
     /// folded, as ever).
     pub(crate) fn restore_tree(&mut self, cx: &mut App) -> bool {
         if self.frame != Frame::Main || cfg!(target_family = "wasm") { return false }
-        let Some(tree) = self.store.settings().sidebar_tree.and_then(|v| serde_json::from_value::<Tree>(v).ok()) else { return false };
+        let Some(tree) = self.store.session().sidebar_tree.and_then(|v| serde_json::from_value::<Tree>(v).ok()) else { return false };
         self.sidebar.update(cx, |s, _| {
             s.expanded = tree.expanded.into_iter().collect();
             s.folded_tops = tree.folded_tops.into_iter().collect();
@@ -77,7 +77,10 @@ impl Workspace {
         let mut pages = self.parked_pages_open();
         if let (Some(id), Some(ed)) = (self.current.clone(), self.editor.clone()) { pages.push((id, ed)); }
         for (id, ed) in pages { let at = ed.read(cx).caret_place(); remember_caret(&mut s.carets, &id, at); }
-        if self.frame == Frame::Main && !self.tabs.window_closed && !self.entries.is_empty() { s.sidebar_tree = serde_json::to_value(Tree::of(self, cx)).ok(); }
+        if self.frame == Frame::Main && !self.tabs.window_closed && !self.entries.is_empty() {
+            s.sidebar_tree = serde_json::to_value(Tree::of(self, cx)).ok();
+            self.store.keep_session(|at| at.sidebar_tree = s.sidebar_tree.clone());
+        }
         if (s.carets.clone(), s.sidebar_tree.clone()) == before { return }
         if let Err(e) = self.store.save_settings(&s) { crate::logging::write(&format!("Could not save the window's place: {e:#}")); }
     }

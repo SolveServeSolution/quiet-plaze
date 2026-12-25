@@ -470,6 +470,8 @@ pub struct Other {
     pub time: u64,
     /// By another app on this computer (the same device name: a preview beside the installed app, the CLI).
     pub same_machine: bool,
+    /// The folder is shared with other people, and this may be one's: a clash is the person's to settle, online too.
+    pub shared: bool,
 }
 
 /// Changes waiting here this long (rounds failing for want of a network, or the oldest file changed
@@ -486,7 +488,7 @@ enum Side { Ours, Theirs }
 /// offline, each side changing much).
 fn later(other: Option<Other>, ours_ms: u64, offline: bool, many: impl FnOnce() -> bool) -> Option<Side> {
     let other = other.unwrap_or_default();
-    if !other.same_machine && offline && many() { return None }
+    if !other.same_machine && (other.shared || offline && many()) { return None }
     Some(if ours_ms >= other.time { Side::Ours } else { Side::Theirs })
 }
 

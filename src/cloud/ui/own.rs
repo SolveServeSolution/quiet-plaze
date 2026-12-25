@@ -33,15 +33,28 @@ pub(crate) fn what_link_is() -> &'static str {
 /// A server's address with no key (pasted alone, or the one this device lost its connection to): what the
 /// key is, and the two ways to it — 添加设备 on a device that's connected (its link pasted in `connect`), or,
 /// with none, a new key made with the Cloudflare account it runs on (a computer's app; one click when it
-/// kept the token it deployed with: `cloudflare`).
-pub fn address_card(base: &str, cloudflare: bool, on: &OnAct, connect: Option<AnyElement>, busy: bool, cancel: bool) -> Card {
+/// kept the token it deployed with: `cloudflare`). One that takes Google sign-ins (`google`): that first.
+pub fn address_card(base: &str, cloudflare: bool, google: bool, on: &OnAct, connect: Option<AnyElement>, busy: bool, cancel: bool) -> Card {
     let g = geo();
     let head = |t: &'static str| div().text_size(px(g.text)).line_height(px(g.text * 1.375)).font_weight(FontWeight::MEDIUM).text_color(color::foreground()).child(t);
     let deploys = !phone_like() && !crate::platform::web_client();
     let section = || div().w_full().px(px(g.item_px)).py(px(g.item_py)).flex().flex_col().gap(px(8.));
+    let title = |t: String| div().text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).text_color(color::foreground()).child(t);
+    if google {
+        return Card::new("sync-own-address").w_full()
+            .child(section().pt(px(16.)).child(title(crate::localized_format!("登录 {}", "Sign in to {}", host(base))))
+                .child(muted(tr("用公司的 Google 账号登录这台服务器。登录后能看到和你共享的工作区。", "Sign in to this server with your company Google account. You’ll see the workspaces shared with you.")))
+                .child(div().flex().items_center().gap(px(8.))
+                    .child(div().relative().child(Button::primary("sync-own-google").sized(ButtonSize::Sm).label(tr("用 Google 登录", "Sign in with Google")).disabled(busy).on_click(send(on, Act::GoogleHere(base.to_string())))).children(crate::devtools::anchor_probe("sync-own-google")))
+                    .when(cancel, |d| d.child(Button::ghost("sync-own-address-cancel").sized(ButtonSize::Sm).label(tr("取消", "Cancel")).on_click(send(on, Act::DismissSetup))))))
+            .child(Separator::new())
+            .child(section().child(muted(what_link_is()))
+                .when_some(connect, |d, c| d.child(div().w_full().flex().items_center().gap(px(8.)).child(div().flex_1().min_w_0().child(c))
+                    .child(Button::outline("sync-own-connect").sized(ButtonSize::Sm).label(tr("连接", "Connect")).disabled(busy).on_click(send(on, Act::Connect))))))
+    }
     Card::new("sync-own-address").w_full()
         .child(section().pt(px(16.))
-            .child(div().text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).text_color(color::foreground()).child(crate::localized_format!("还差 {} 的钥匙", "{}’s key is missing", host(base))))
+            .child(title(crate::localized_format!("还差 {} 的钥匙", "{}’s key is missing", host(base))))
             .child(muted(tr("这是服务器的地址。连接还要服务器的钥匙，钥匙在一条链接里，长这样：https://…/pair#qk_…（「#」后面就是钥匙）。两种拿法：", "That’s the server’s address. Connecting also takes the server’s key, which comes in a link like https://…/pair#qk_… (the key is what follows the #). Two ways to get one:"))))
         .child(Separator::new())
         .child(section()
@@ -73,7 +86,7 @@ pub fn offer(link: &str, on: &OnAct) -> Option<Notice> {
     let c = fdl_core::app_url::Connection::parse(link)?;
     Some(Notice::new(tr("只连接你自己部署的、或者信任的人给你的服务器。连接后可以选择哪些文件夹和它同步。", "Only connect to a server you deployed yourself or got from someone you trust. Once connected, you choose which folders sync with it."))
         .title(crate::localized_format!("连接到 {}？", "Connect to {}?", host(&c.base)))
-        .action(Button::primary("sync-own-offer-connect").sized(ButtonSize::Sm).label(tr("连接", "Connect")).on_click(send(on, Act::ConnectTo(link.to_string()))))
+        .action(Button::primary("sync-own-offer-connect").sized(ButtonSize::Sm).label(tr("连接", "Connect")).on_click(send(on, Act::ConnectTo(link.to_string()))).relative().children(crate::devtools::anchor_probe("sync-own-offer-connect")))
         .action(Button::outline("sync-own-offer-cancel").sized(ButtonSize::Sm).label(tr("取消", "Cancel")).on_click(send(on, Act::DismissSetup))))
 }
 
@@ -247,7 +260,7 @@ pub fn setup(s: &CloudStatus, on: &OnAct, inputs: Option<Inputs>) -> Div {
     let offered = match &s.setup { Some(Setup::Offer { link }) => offer(link, on), _ => None };
     let deploys = !phone_like() && !crate::platform::web_client();
     // an address with no key: where the key comes from, the box for a link in it
-    if let Some(Setup::Address { base, cloudflare }) = &s.setup { return div().w_full().flex().flex_col().gap(px(g.section_gap)).children(offered).children(failure).child(address_card(base, *cloudflare, on, connect, busy, true)) }
+    if let Some(Setup::Address { base, cloudflare, google }) = &s.setup { return div().w_full().flex().flex_col().gap(px(g.section_gap)).children(offered).children(failure).child(address_card(base, *cloudflare, *google, on, connect, busy, true)) }
     let connect_row = div().w_full().px(px(g.item_px)).py(px(g.item_py)).flex().flex_col().gap(px(10.))
         .child(muted(what_link_is()))
         .child(div().w_full().flex().items_center().gap(px(8.))
@@ -297,7 +310,7 @@ pub fn setup(s: &CloudStatus, on: &OnAct, inputs: Option<Inputs>) -> Div {
                 .child(div().pt(px(4.)).child(title(tr("用你自己的服务器同步", "Sync through a server of your own"))))
                 .child(muted(tr("一键部署到你自己的 Cloudflare 账号，大约一分钟。免费套餐就够用，不需要 Quiet 账号，文件只经过你的账号。", "Deploy to your own Cloudflare account in about a minute. The free plan is enough, there’s no Quiet account, and your files only pass through your account.")).max_w(px(440.)).text_center())
                 .child(div().pt(px(6.)).child(Button::primary("sync-own-start").label(tr("部署到 Cloudflare", "Deploy to Cloudflare")).disabled(busy).on_click(send(on, Act::StartDeploy))))
-                .when(!connect_open && !matches!(s.setup, Some(Setup::Connecting)), |c| c.child(Button::link("sync-own-show-connect").sized(ButtonSize::Sm).label(tr("已经有服务器？连接它", "Have a server? Connect to it")).on_click(send(on, Act::ShowConnect))));
+                .when(!connect_open && !matches!(s.setup, Some(Setup::Connecting)), |c| c.child(Button::link("sync-own-show-connect").sized(ButtonSize::Sm).label(tr("已经有服务器？连接它", "Have a server? Connect to it")).on_click(send(on, Act::ShowConnect)).relative().children(crate::devtools::anchor_probe("sync-own-show-connect"))));
             body.child(start).when(connect_open || matches!(s.setup, Some(Setup::Connecting)), |b| b.child(connect_group))
         }
     }
@@ -307,9 +320,11 @@ pub fn setup(s: &CloudStatus, on: &OnAct, inputs: Option<Inputs>) -> Div {
 pub fn server_card(s: &CloudStatus, srv: &OwnServer, on: &OnAct) -> Card {
     let g = geo();
     let info = srv.info.as_ref();
+    // on a machine of one's own (docs/selfhost/docker.md): none of Cloudflare's
+    let docker = info.is_some_and(|i| i.version == "docker");
     let storage = info.map(|i| if i.storage == "r2" { "R2" } else { "Durable Objects" });
     let region = info.map(|i| region_name(&i.region));
-    let desc = [info.map(|i| crate::localized_format!("版本 {}", "Version {}", i.version)), storage.map(String::from), region].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    let desc = if s.member { match &s.account { AccountState::SignedIn { email, .. } => email.clone(), _ => String::new() } } else if docker { "Docker".into() } else { [info.map(|i| crate::localized_format!("版本 {}", "Version {}", i.version)), storage.map(String::from), region].into_iter().flatten().collect::<Vec<_>>().join(" · ") };
     let app = env!("CARGO_PKG_VERSION");
     #[cfg(not(target_family = "wasm"))]
     let older = info.is_some_and(|i| fdl_core::remote::cloud::deploy::older(&i.version, app));
@@ -321,6 +336,8 @@ pub fn server_card(s: &CloudStatus, srv: &OwnServer, on: &OnAct) -> Card {
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
                 .child(div().text_size(px(g.text)).line_height(px(g.text * 1.375)).font_weight(FontWeight::MEDIUM).text_color(color::foreground()).truncate().child(host(&srv.base)))
                 .child(div().text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(color::muted_foreground()).truncate().child(if desc.is_empty() { tr("你自己的服务器", "Your own server").to_string() } else { desc }))));
+    // what follows is its owner's
+    if s.member { return card }
     if info.is_some_and(|i| i.key != "set") {
         card = card.child(Separator::new()).child(div().px(px(g.item_px)).py(px(g.item_py)).child(Notice::new(tr("服务器还没有设置密钥（QUIET_KEY），新设备连不上。在这里点「更换密钥」生成一个。", "The server has no key set (QUIET_KEY), so new devices can’t connect. Choose Change Key here to make one.")).plain()));
     }
@@ -331,12 +348,12 @@ pub fn server_card(s: &CloudStatus, srv: &OwnServer, on: &OnAct) -> Card {
                 .child(div().text_size(px(g.text)).line_height(px(g.text * 1.375)).text_color(color::foreground()).child(tr("空间", "Storage")))
                 .child(div().text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(color::muted_foreground()).child(crate::localized_format!("已用 {} / {}", "{} of {} used", size(u.current + u.history), size(u.quota)))))
             .child(Progress::new(u.current as f32 / q).then(u.history as f32 / q))
-            .child(div().text_size(px(g.text_xs)).line_height(px(16.)).text_color(color::muted_foreground()).child(tr("上限按 Cloudflare 免费套餐留足余量；超过免费额度时 Cloudflare 会按你的账号计费或暂停服务。", "The limit stays within Cloudflare’s free plan with room to spare; past the free allowance, Cloudflare bills your account or pauses the service."))));
+            .when(!docker, |d| d.child(div().text_size(px(g.text_xs)).line_height(px(16.)).text_color(color::muted_foreground()).child(tr("上限按 Cloudflare 免费套餐留足余量；超过免费额度时 Cloudflare 会按你的账号计费或暂停服务。", "The limit stays within Cloudflare’s free plan with room to spare; past the free allowance, Cloudflare bills your account or pauses the service.")))));
     }
     card = card.child(Separator::new()).child(div().w_full().px(px(g.item_px)).py(px(g.item_py)).flex().flex_wrap().gap(px(8.))
         .when(crate::cloud::selfhost_entries(), |d| d.child(Button::primary("sync-own-pair").sized(ButtonSize::Sm).icon("plus").label(tr("添加设备", "Add Device")).on_click(send(on, Act::PairDevice))))
         .child(Button::outline("sync-own-rotate").sized(ButtonSize::Sm).label(tr("更换密钥…", "Change Key…")).on_click(send(on, Act::RotateKey)))
-        .when(older && !phone_like(), |d| d.child(Button::outline("sync-own-upgrade").sized(ButtonSize::Sm).label(crate::localized_format!("升级到 {}", "Upgrade to {}", app)).on_click(send(on, Act::UpgradeServer)))));
+        .when(older && !docker && !phone_like(), |d| d.child(Button::outline("sync-own-upgrade").sized(ButtonSize::Sm).label(crate::localized_format!("升级到 {}", "Upgrade to {}", app)).on_click(send(on, Act::UpgradeServer)))));
     if let Some(Setup::Link { link, app_link, expires, key }) = &s.setup { card = card.child(Separator::new()).child(link_row(link, app_link, *expires, *key, on)) }
     card
 }
@@ -350,7 +367,7 @@ pub fn disconnected(srv: &OwnServer, s: &CloudStatus, on: &OnAct, inputs: Option
     // nothing under way: where this server's key comes from, as for an address pasted alone
     if matches!(s.setup, None | Some(Setup::Choose)) || matches!(&s.setup, Some(Setup::Address { base, .. }) if *base == srv.base) {
         let connect = inputs.map(|i| i.connect);
-        return page.child(address_card(&srv.base, srv.cloudflare, on, connect, false, false));
+        return page.child(address_card(&srv.base, srv.cloudflare, srv.info.as_ref().is_some_and(|i| i.google.is_some()), on, connect, false, false));
     }
     page.child(setup(&CloudStatus { setup: s.setup.clone(), known: s.known.clone(), ..Default::default() }, on, inputs))
 }

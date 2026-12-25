@@ -62,6 +62,13 @@ pub struct CloudStatus {
     /// in or setting a server up): the page is the switch alone, no folder syncs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sync_off: bool,
+    /// Signed in to someone's server as one of its people (cloud-teams.md): the folders shared with them, and
+    /// nothing of the server's own to manage.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub member: bool,
+    /// The workspaces shared on the server: its owner's all, or a member's own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspaces: Vec<super::api::Workspace>,
 }
 
 /// What is left of end-to-end encryption (cloud-e2ee-removal.md): a folder still encrypted that no device
@@ -156,7 +163,8 @@ pub enum Setup {
     /// A server's address pasted alone, no key with it ([`super::local::address_only`]): what is
     /// missing and where to get it — 添加设备 on a device that's connected, else a new key made with the
     /// Cloudflare account it runs on (at once when this device kept that account's token: `cloudflare`).
-    Address { base: String, #[serde(default)] cloudflare: bool },
+    /// `google`: the server takes Google sign-ins too (`ServerInfo::google`, asked meanwhile).
+    Address { base: String, #[serde(default)] cloudflare: bool, #[serde(default)] google: bool },
     /// Deploying to Cloudflare: the step under way ([`super::deploy::Step`] as its index), of `of`.
     Deploying { step: usize, of: usize },
     /// Connecting with a link (pairing).
@@ -237,6 +245,8 @@ pub enum Reason {
     FirstChoice,
     /// The folder's library was removed in the cloud (restorable for 30 days).
     LibraryGone,
+    /// Shared with this person no more (cloud-teams.md): the folder left the workspace, or they did.
+    NotShared,
     /// This folder also syncs with GitHub: one or the other.
     OtherSync,
     /// A phone or tablet holds only the cloud's folders: this one is only on this device (left by an

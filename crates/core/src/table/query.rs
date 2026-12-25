@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
-const DAY: i64 = 86_400_000;
+const DAY: i64 = field::DAY;
 /// Joins the labels of a group's path into its key; an empty label is `NONE` there.
 const SEP: char = '\u{1f}';
 const NONE: &str = "∅";
@@ -452,19 +452,72 @@ impl<'a> Level<'a> {
     }
 }
 
-/// 看板: the records (filtered and sorted) under each option of the view's
-/// `stack` field, by a cell's first option; 未分类 (None) leads, then the
-/// options in their order. No such field: everything is 未分类.
+/// 看板's columns come from this field: the view's own, else the table's first 单选, else its first 人员.
+pub fn stack_field<'a>(t: &'a Table, view: &View) -> Option<&'a Field> {
+    let first = |ty: FieldType| t.fields.iter().find(|f| f.ty == ty);
+    view.opts.stack.and_then(|id| t.field(id)).filter(|f| f.ty.select()).or_else(|| first(FieldType::SingleSelect)).or_else(|| first(FieldType::Person))
+}
+
+/// 时间线's start and end fields: the view's own; with no start chosen, the table's first two 日期.
+pub fn span_fields<'a>(t: &'a Table, view: &View) -> (Option<&'a Field>, Option<&'a Field>) {
+    let date = |id: Option<FieldId>| id.and_then(|id| t.field(id)).filter(|f| f.ty == FieldType::Date);
+    match date(view.opts.date) {
+        Some(f) => (Some(f), date(view.opts.end).filter(|e| e.id != f.id)),
+        None => { let mut d = t.fields.iter().filter(|f| f.ty == FieldType::Date); (d.next(), d.next()) }
+    }
+}
+
+/// A record's days on the 时间线, first and last (days since 1970). No start: None. No end, or one before the start: that one day.
+pub fn span(r: &Record, start: FieldId, end: Option<FieldId>) -> Option<(i64, i64)> {
+    let day = |id: FieldId| match r.get(id) { Value::Date(ms) => Some(ms.div_euclid(field::DAY)), _ => None };
+    let a = day(start)?;
+    Some((a, end.and_then(day).unwrap_or(a).max(a)))
+}
+
+/// 看板: the records (filtered and sorted) under each option of the view's own `stack` field.
 pub fn kanban(base: &Base, t: &Table, view: &View) -> Vec<(Option<OptId>, Vec<usize>)> {
-    let (records, _) = ordered(base, t, view, false);
-    let Some(f) = view.opts.stack.and_then(|id| t.field(id)) else { return vec![(None, records)] };
+    stacked(t, view.opts.stack.and_then(|id| t.field(id)), &ordered(base, t, view, false).0)
+}
+
+/// What of a bar is dragged: all of it, or one of its ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BarPart { Move, Start, End }
+
+/// `span` with `part` dragged by `days`: an end stops at the other.
+pub fn dragged((a, b): (i64, i64), part: BarPart, days: i64) -> (i64, i64) {
+    match part { BarPart::Move => (a + days, b + days), BarPart::Start => ((a + days).min(b), b), BarPart::End => (a, (b + days).max(a)) }
+}
+
+/// The cells that drag writes: times of day stay as they were, and an end is made only by dragging one.
+pub fn dragged_cells(r: &Record, start: FieldId, end: Option<FieldId>, part: BarPart, days: i64) -> Vec<(RecId, FieldId, Value)> {
+    let Some(was) = span(r, start, end) else { return vec![] };
+    let to = dragged(was, part, days);
+    let at = |id: FieldId, day: i64| { let time = match r.get(id) { Value::Date(ms) => ms.rem_euclid(DAY), _ => 0 }; (r.id, id, Value::Date(day * DAY + time)) };
+    let mut out = vec![];
+    if to.0 != was.0 { out.push(at(start, to.0)); }
+    if let Some(e) = end && to.1 != was.1 && (part == BarPart::End || matches!(r.get(e), Value::Date(_))) { out.push(at(e, to.1)); }
+    out
+}
+
+/// `records` (as `run` lists them) under each option of `f`, by a cell's first option; 未分类 (None)
+/// leads, then the options in their order. No field: everything is 未分类.
+pub fn stacked(t: &Table, f: Option<&Field>, records: &[usize]) -> Vec<(Option<OptId>, Vec<usize>)> {
+    let Some(f) = f else { return vec![(None, records.to_vec())] };
     let mut cols: Vec<(Option<OptId>, Vec<usize>)> = std::iter::once((None, vec![])).chain(f.opts.options.iter().map(|o| (Some(o.id), vec![]))).collect();
     let at: HashMap<OptId, usize> = f.opts.options.iter().enumerate().map(|(i, o)| (o.id, i + 1)).collect();
-    for i in records {
+    for &i in records {
         let col = match t.records[i].get(f.id) { Value::Select(ids) => ids.first().and_then(|id| at.get(id)).copied().unwrap_or(0), _ => 0 };
         cols[col].1.push(i);
     }
     cols
+}
+
+/// A card moved to column `to`: the cell's new value. Of several people the first (the column it was
+/// under) gives way, the rest stay; to 未分类, all go.
+pub fn restacked(old: &Value, to: Option<OptId>) -> Value {
+    let Some(to) = to else { return Value::Empty };
+    let rest = match old { Value::Select(ids) => ids.iter().skip(1).copied().filter(|id| *id != to).collect(), _ => vec![] };
+    Value::Select(std::iter::once(to).chain(rest).collect())
 }
 
 /// What a record made in this view starts with, so it shows where it was
@@ -1257,6 +1310,45 @@ mod tests {
         // no stack field
         assert_eq!(kanban(&b, t, &view(|_| {})), [(None, vec![0, 1, 2])]);
         assert_eq!(kanban(&b, t, &view(|o| o.stack = Some(999))), [(None, vec![0, 1, 2])]);
+    }
+
+    #[test]
+    fn board_and_timeline_find_their_fields() {
+        let mut d = crate::table::Doc::new(Base::blank(3));
+        let tid = d.base.tables[0].id;
+        let (table, view) = (|d: &crate::table::Doc| d.base.tables[0].clone(), |f: fn(&mut View)| { let mut v = View::default(); f(&mut v); v });
+        let had: Vec<FieldId> = table(&d).fields.iter().skip(1).map(|f| f.id).collect();
+        d.remove_fields(tid, &had);
+        assert!(stack_field(&table(&d), &view(|_| {})).is_none() && span_fields(&table(&d), &view(|_| {})).0.is_none());
+        let mut add = |name: &str, ty: FieldType| d.add_field(tid, None, name, ty, field::default_opts(ty)).unwrap();
+        let (who, status, from, to) = (add("who", FieldType::Person), add("status", FieldType::SingleSelect), add("from", FieldType::Date), add("to", FieldType::Date));
+        let t = table(&d);
+        let ids = |v: &View| { let (a, b) = span_fields(&t, v); (a.map(|f| f.id), b.map(|f| f.id)) };
+        assert_eq!(stack_field(&t, &View::default()).map(|f| f.id), Some(status));
+        assert_eq!(ids(&View::default()), (Some(from), Some(to)));
+        let mut v = View::default();
+        (v.opts.stack, v.opts.date) = (Some(who), Some(to));
+        assert_eq!((stack_field(&t, &v).map(|f| f.id), ids(&v)), (Some(who), (Some(to), None)));
+        // an end before its start, or none, is a day long; no start is off the line
+        let mut r = Record::default();
+        assert_eq!(span(&r, from, Some(to)), None);
+        r.set(from, Value::Date(5 * DAY + 1));
+        assert_eq!(span(&r, from, Some(to)), Some((5, 5)));
+        r.set(to, Value::Date(3 * DAY));
+        assert_eq!(span(&r, from, Some(to)), Some((5, 5)));
+        r.set(to, Value::Date(9 * DAY + 1));
+        assert_eq!(span(&r, from, Some(to)), Some((5, 9)));
+        // a bar dragged: whole, and by an end no further than the other; the time of day stays
+        assert_eq!(dragged_cells(&r, from, Some(to), BarPart::Move, -2), [(r.id, from, Value::Date(3 * DAY + 1)), (r.id, to, Value::Date(7 * DAY + 1))]);
+        assert_eq!(dragged_cells(&r, from, Some(to), BarPart::Start, 30), [(r.id, from, Value::Date(9 * DAY + 1))]);
+        assert_eq!(dragged_cells(&r, from, Some(to), BarPart::End, -30), [(r.id, to, Value::Date(5 * DAY + 1))]);
+        r.set(to, Value::Empty);
+        assert_eq!(dragged_cells(&r, from, Some(to), BarPart::Move, 1), [(r.id, from, Value::Date(6 * DAY + 1))]);
+        assert_eq!(dragged_cells(&r, from, Some(to), BarPart::End, 2), [(r.id, to, Value::Date(7 * DAY))]);
+        // a card moved: the person it was under gives way, the others stay
+        assert_eq!(restacked(&Value::Select(vec![1, 2, 3]), Some(3)), Value::Select(vec![3, 2]));
+        assert_eq!(restacked(&Value::Empty, Some(3)), Value::Select(vec![3]));
+        assert_eq!(restacked(&Value::Select(vec![1, 2]), None), Value::Empty);
     }
 
     #[test]

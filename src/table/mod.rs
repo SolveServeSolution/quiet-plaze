@@ -25,6 +25,7 @@ mod pages_ask;
 mod panels;
 mod record;
 pub mod still;
+mod views;
 
 pub use fdl_core::table::*;
 
@@ -45,9 +46,9 @@ use std::rc::Rc;
 use std::time::Duration;
 use style::*;
 
-/// The open files, by path: views of one file share its state.
+/// The open files, by path: views of one file share its state; and the view each file was last left on.
 #[derive(Default)]
-struct Hub(HashMap<PathBuf, WeakEntity<BaseState>>);
+struct Hub(HashMap<PathBuf, WeakEntity<BaseState>>, HashMap<PathBuf, ViewId>);
 impl Global for Hub {}
 
 pub struct BaseState {
@@ -440,6 +441,8 @@ pub(crate) enum Drag {
     /// 填充柄 (#599): the selection's corner dragged; `rect` the selection as `sel_rect` gave it, `to` the row
     /// place (in `result.records`) the pointer is over: past the rect's bottom or above its top, those rows fill.
     Fill { rect: (usize, usize, usize, usize), to: usize },
+    /// A 时间线 bar, or one of its ends: the pointer at the press, a day's width, the days moved so far.
+    Bar { rec: RecId, part: query::BarPart, x0: f32, per: f32, days: i64, moved: bool },
 }
 
 /// The last 填充柄 drop, while its range is still the selection: what its options button redoes.
@@ -468,6 +471,9 @@ pub(crate) enum Popup {
     /// 指向已有笔记: the library's documents, searched; `new`: an empty cell opened, 新建笔记 first.
     NotePick { rec: RecId, field: FieldId, new: bool },
     Panel(panels::Panel),
+    /// The view shown, the others, a new one; and what a 看板 or 时间线 goes by.
+    Views,
+    Setup,
     /// The 「…」 menu: export, copy as Markdown.
     More,
     /// After a 填充柄 drop: 复制单元格 or 填充序列.
@@ -498,8 +504,8 @@ impl DropItem {
     pub fn tag(mut self, slot: u8) -> Self { self.tag = Some(slot); self }
 }
 
-/// Renaming in place: a view tab, a table tab.
-pub(crate) enum Rename { Table(TableId), Field(FieldId) }
+/// Renaming in place: a table, a column, the view shown.
+pub(crate) enum Rename { Table(TableId), Field(FieldId), View(ViewId) }
 
 /// `TableView::slide`: the springs, and the last frame's time for their step.
 #[derive(Default)]
@@ -630,6 +636,9 @@ impl TableView {
             let base = &state.read(cx).doc.base;
             fdl_core::table::shown(base, shown).map(|(t, v)| (t.id, v.id)).unwrap_or((0, 0))
         };
+        // a file's own pane opens on the view it was left on (one since deleted: `sync` finds the first)
+        let path = state.read(cx).path.clone();
+        let view = standalone.then(|| cx.default_global::<Hub>().1.get(&path).copied()).flatten().unwrap_or(view);
         TableView {
             state, focus: cx.focus_handle(), table, view, full, standalone, height: shown.height,
             result: Default::default(), tops: Default::default(), order: Default::default(), row_of: Default::default(), result_key: (u64::MAX, 0, 0, 0, 0),
@@ -654,6 +663,9 @@ impl TableView {
     pub(crate) fn edit<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Doc) -> R) -> R {
         self.state.update(cx, |s, cx| s.edit(cx, f))
     }
+
+    /// The view shown is a 表格: cells to select, type in, find.
+    pub(crate) fn gridded(&self, cx: &App) -> bool { self.state.read(cx).doc.base.table(self.table).and_then(|t| t.view(self.view)).is_none_or(|v| views::is_grid(v.kind)) }
 
     /// Change the shown view's settings.
     pub(crate) fn edit_view(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut View)) {
@@ -865,6 +877,7 @@ impl TableView {
         if save && !name.is_empty() {
             match r {
                 Rename::Table(t) => { self.edit(cx, |d| d.rename_table(t, &name)); }
+                Rename::View(id) => { let tid = self.table; self.edit(cx, |d| d.rename_view(tid, id, &name)); }
                 Rename::Field(f) => {
                     let tid = self.table;
                     let field = self.state.read(cx).doc.base.table(tid).and_then(|t| t.field(f)).cloned();
@@ -899,6 +912,7 @@ impl TableView {
             let base = &self.state.read(cx).doc.base;
             match r {
                 Rename::Table(t) => base.table(t).map(|t| t.name.clone()),
+                Rename::View(id) => base.table(self.table).and_then(|t| t.view(id)).map(|v| crate::l10n::label(&v.name)),
                 Rename::Field(f) => base.table(self.table).and_then(|t| t.field(f)).map(|f| f.name.clone()),
             }
         };
@@ -947,12 +961,11 @@ impl Render for TableView {
         // In a page the block is as tall as its rows (up to a cap): no scroll beyond what overflows the cap.
         // A row added (and revealed) while the block was still the old height left the rows scrolled up,
         // a blank under them, once the block grew.
-        if !self.full {
+        if !self.full && views::is_grid(v.kind) {
             let rows = self.tops.last().copied().unwrap_or(0.) + add_row_h();
             self.scroll.y = self.scroll.y.min((rows - rows.min(INLINE_MAX_ROWS_H)).max(0.));
         }
-        // one view, a 表格 (a file's old 看板 or other kinds show as one too)
-        let main = grid::render(self, base, t, v, window, cx);
+        let main = match v.kind { ViewKind::Kanban => views::board(self, t, v, cx), ViewKind::Gantt => views::timeline(self, base, t, v, cx), _ => grid::render(self, base, t, v, window, cx) };
         let side = self.expanded.and_then(|r| t.record(r)).map(|r| record::render(self, base, t, v, r, window, cx));
         let body = div().flex_1().min_h_0().flex()
             .child(div().relative().flex_1().min_w_0().h_full().flex().flex_col().child(main).children(menus::find_bar(self, cx)).children(menus::selection_bar(self, cx)))
@@ -977,7 +990,7 @@ impl Render for TableView {
                 .child(crate::ui::squircle_outline(RADIUS, 0.5, crate::theme::Theme::line_sheet())))
         } else {
             let rows = self.tops.last().copied().unwrap_or(0.) + add_row_h();
-            let h = INLINE_HEAD_H + header_h() + rows.min(INLINE_MAX_ROWS_H) + 2. + self.lanes.get().1;
+            let h = if views::is_grid(v.kind) { INLINE_HEAD_H + header_h() + rows.min(INLINE_MAX_ROWS_H) + 2. + self.lanes.get().1 } else { INLINE_HEAD_H + views::block_h(self, v.kind) + 2. };
             self.height = h;
             root.group("tb-block").h(px(h))
                 .child(menus::inline_header(self, t, v, cx))

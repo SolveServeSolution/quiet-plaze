@@ -259,7 +259,7 @@ impl Inner {
 
     fn library(&self, id: &str) -> Library {
         let l = &self.libraries[id];
-        Library { id: id.into(), name: l.name.clone(), format: l.format, head: l.head.clone(), created: l.created, updated: l.updated, bytes: 0, files: 0, enc: if self.hide_enc { None } else { l.enc.clone() }, meta: l.meta.clone(), plaintext_purged: None }
+        Library { id: id.into(), name: l.name.clone(), format: l.format, head: l.head.clone(), created: l.created, updated: l.updated, bytes: 0, files: 0, enc: if self.hide_enc { None } else { l.enc.clone() }, meta: l.meta.clone(), plaintext_purged: None, workspace: None }
     }
 
     fn used(&self, user: &str) -> u64 { self.objects.iter().filter(|((u, _), _)| u == user).map(|(_, (_, b))| b.len() as u64).sum() }
@@ -270,7 +270,7 @@ impl Inner {
         let m = req.method.as_str();
         let own = self.key.is_some();
         if parts == ["v1", "status"] {
-            let server = own.then(|| api::ServerInfo { version: "fake".into(), storage: "do".into(), region: "auto".into(), key: "set".into(), quota: self.quota });
+            let server = own.then(|| api::ServerInfo { version: "fake".into(), storage: "do".into(), region: "auto".into(), key: "set".into(), quota: self.quota, google: None });
             return ok(&api::Status { ok: true, protocol: api::PROTOCOL, min_protocol: 1, min_app: None, message: None, mode: own.then(|| "selfhost".into()), server, e2ee: self.e2ee.clone() });
         }
         match header(req, api::H_PROTOCOL).and_then(|v| v.parse::<u32>().ok()) {

@@ -3,24 +3,30 @@
 //! into its folder's top-level folder, else the top-level folder of the document in front (`active`),
 //! else the first top-level folder. Links stay inside one (docs/design/workspaces.md, W6); a
 //! page or folder moved into another is handed from one library to the other (`move_across`).
+//!
+//! A window's handle looks through its workspace (`in_space`, `fdl_core::spaces`): the folders, rows
+//! and 回收站 it hands out are that workspace's. What goes by a document's id or a folder's key, and the
+//! app's own handle (the global, `whole`), reach every open folder.
 
 use crate::store::*;
 use crate::model::Document;
 use anyhow::Result;
 use fdl_core::vfs::PathExt as _;
+use fdl_core::spaces::{Space, Spaces};
 use fdl_core::top_folders::{AddError, LOOSE_KEY, RenameError, TopFolder, TopFolders};
 use std::{cell::RefCell, path::{Path, PathBuf}, rc::Rc, sync::{atomic::{AtomicBool, Ordering}, Arc, Weak}};
 
 struct Shared {
     tops: TopFolders,
+    spaces: Spaces,
     active: Option<String>,
     /// Each top-level folder's entries and 回收站 as last listed, so a background writer's
     /// list (one top-level folder's) can stand in for that top-level folder among the others.
     entries: Vec<(String, Vec<Entry>)>,
     /// Moves with every change to `entries`.
     entries_gen: u64,
-    /// The window's rows as last made (`rows`), for every window to hold the same list.
-    rows: Option<(RowsKey, Weak<Vec<Entry>>)>,
+    /// The windows' rows as last made (`rows`), for windows on the same workspace to hold the same list.
+    rows: Vec<(RowsKey, Weak<Vec<Entry>>)>,
     trash: Vec<(String, Vec<TrashEntry>)>,
     /// `Store::set_place_by_hand` for every top-level folder, also those opened later.
     place_by_hand: bool,
@@ -43,8 +49,9 @@ type RowsKey = (u64, bool, bool, Vec<(String, String, bool)>);
 /// The window's rows, shared by every window on them (entries.rs).
 pub type Rows = Arc<Vec<Entry>>;
 
+/// The last: the workspace it looks through (a window's, and what the window hands it to); none, every folder.
 #[derive(Clone)]
-pub struct SharedStore(Rc<RefCell<Shared>>, Arc<AtomicBool>);
+pub struct SharedStore(Rc<RefCell<Shared>>, Arc<AtomicBool>, Rc<RefCell<Option<String>>>);
 pub struct FileTaskGuard(Arc<AtomicBool>);
 
 impl Drop for FileTaskGuard {
@@ -85,9 +92,9 @@ pub fn no_folder() -> anyhow::Error { anyhow::anyhow!("{}", crate::l10n::tr("还
 
 impl gpui::Global for SharedStore {}
 impl SharedStore {
-    pub fn open() -> Self { Self::with_top_folders(TopFolders::load()) }
+    pub fn open() -> Self { let s = Self::with_top_folders(TopFolders::load()); s.load_spaces(); s }
     pub fn with_top_folders(tops: TopFolders) -> Self {
-        let s = Self(Rc::new(RefCell::new(Shared { tops, active: None, entries: vec![], entries_gen: 0, rows: None, trash: vec![], place_by_hand: true, new_first: false, auto_folders: Default::default(), loading: false, listed_meanwhile: false, relisting: false, moved: vec![] })), Arc::new(AtomicBool::new(false)));
+        let s = Self(Rc::new(RefCell::new(Shared { tops, spaces: Spaces::transient(), active: None, entries: vec![], entries_gen: 0, rows: vec![], trash: vec![], place_by_hand: true, new_first: false, auto_folders: Default::default(), loading: false, listed_meanwhile: false, relisting: false, moved: vec![] })), Arc::new(AtomicBool::new(false)), Rc::default());
         if let Some(r) = s.0.borrow().tops.first() { Store::set_active_dir(&r.path); }
         s.folders_changed();
         s
@@ -99,19 +106,91 @@ impl SharedStore {
         self.1.compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed).is_ok().then(|| FileTaskGuard(self.1.clone()))
     }
 
+    // ---- workspaces (工作区)
+
+    /// This computer's workspaces as last left; a first launch's holds every folder, with the main window as it was.
+    pub fn load_spaces(&self) {
+        let s = self.settings();
+        let keys = self.open_keys();
+        self.0.borrow_mut().spaces = Spaces::load(&keys, s.tabs, s.sidebar_tree);
+    }
+    /// A handle of its own on workspace `id` (a window's); its clones follow when it goes to another (`set_space`).
+    pub fn in_space(&self, id: String) -> Self { Self(self.0.clone(), self.1.clone(), Rc::new(RefCell::new(Some(id)))) }
+    /// A handle on every open folder.
+    pub fn whole(&self) -> Self { Self(self.0.clone(), self.1.clone(), Rc::default()) }
+    pub fn set_space(&self, id: &str) { *self.2.borrow_mut() = Some(id.into()); }
+    /// The workspace this looks through; the app's own handle: the one in front.
+    pub fn space(&self) -> String { self.2.borrow().clone().unwrap_or_else(|| self.0.borrow().spaces.active().into()) }
+    /// The workspaces, in order.
+    pub fn spaces(&self) -> Vec<Space> { self.0.borrow().spaces.all().to_vec() }
+    /// Whether this computer keeps workspaces: the sidebar's switcher and its commands show.
+    pub fn keeps_spaces(&self) -> bool { self.0.borrow().spaces.kept() }
+    /// The workspace in front, for the next launch and what comes without a window.
+    pub fn space_in_front(&self) {
+        let id = self.space();
+        if self.0.borrow().spaces.active() != id && let Err(e) = self.change_spaces(|s| s.set_active(&id)) { crate::logging::write(&format!("Could not save the workspaces: {e:#}")); }
+    }
+    /// The workspace to show something of folder `key` in (`Spaces::holding`).
+    pub fn space_holding(&self, key: &str) -> Option<String> { self.0.borrow().spaces.holding(key).map(str::to_string) }
+    /// Whether a workspace other than this one holds folder `key`.
+    pub fn held_elsewhere(&self, key: &str) -> bool { let id = self.space(); self.scope().is_some() && self.0.borrow().spaces.all().iter().any(|s| s.id != id && s.folders.iter().any(|k| k == key)) }
+    /// Every open folder's key, whichever workspace it is in.
+    pub fn open_keys(&self) -> Vec<String> { self.0.borrow().tops.folders.iter().map(|r| r.key.clone()).collect() }
+    pub fn with_spaces<R>(&self, f: impl FnOnce(&Spaces) -> R) -> R { f(&self.0.borrow().spaces) }
+    /// `f` on the workspaces, then written down.
+    pub fn change_spaces<R>(&self, f: impl FnOnce(&mut Spaces) -> R) -> Result<R> {
+        let mut sh = self.0.borrow_mut();
+        let r = f(&mut sh.spaces);
+        sh.spaces.save().map(|_| r)
+    }
+    /// The folders this looks through, in order; None: every one.
+    fn scope(&self) -> Option<Vec<String>> { let id = self.2.borrow(); self.0.borrow().spaces.folders(id.as_deref()?).map(<[_]>::to_vec) }
+    /// Whether this shows top-level folder `key` (one gone from the disk too).
+    pub fn holds(&self, key: &str) -> bool { self.top_path(key).is_some() && self.scope().is_none_or(|s| s.iter().any(|k| k == key)) }
+    /// `rows` another handle listed, as this one shows them: its own workspace's when there are several.
+    pub fn mine(&self, rows: Rows) -> Rows { if self.scope().is_some() { self.rows(true) } else { rows } }
+    /// `mine` for the 回收站.
+    pub fn my_trash(&self, trash: Vec<TrashEntry>) -> Vec<TrashEntry> { if self.scope().is_some() { self.listed_trash() } else { trash } }
+    /// This workspace has a window as Quiet quits (`Spaces::take_open`).
+    pub fn space_open(&self) {
+        let id = self.space();
+        if let Err(e) = self.change_spaces(|s| s.note_open(&id)) { crate::logging::write(&format!("Could not save the workspaces: {e:#}")); }
+    }
+    /// Folder `key`, open already, into this workspace; false when it is there.
+    pub fn attach_folder(&self, key: &str) -> bool {
+        let id = self.space();
+        self.change_spaces(|s| s.attach(&id, key)).unwrap_or_else(|e| { crate::logging::write(&format!("Could not save the workspaces: {e:#}")); true })
+    }
+    /// The window's tabs or sidebar written down with its workspace.
+    pub fn keep_session(&self, f: impl FnOnce(&mut Space)) {
+        let id = self.space();
+        let mut sh = self.0.borrow_mut();
+        if sh.spaces.keep(&id, f) && let Err(e) = sh.spaces.save() { crate::logging::write(&format!("Could not save the workspaces: {e:#}")); }
+    }
+    /// What this workspace's window was left with (`keep_session`).
+    pub fn session(&self) -> Space { let id = self.space(); self.0.borrow().spaces.get(&id).cloned().unwrap_or_default() }
+
     // ---- top-level folders
 
     /// The top-level folders, in sidebar order: (key, name, path, error).
     pub fn top_folders(&self) -> Vec<(String, String, PathBuf, Option<String>)> {
-        self.0.borrow().tops.folders.iter().map(|r: &TopFolder| (r.key.clone(), r.name(), r.path.clone(), r.error.clone())).collect()
+        let row = |r: &TopFolder| (r.key.clone(), r.name(), r.path.clone(), r.error.clone());
+        let scope = self.scope();
+        let sh = self.0.borrow();
+        match scope { None => sh.tops.folders.iter().map(row).collect(), Some(keys) => keys.iter().filter_map(|k| sh.tops.folder(k)).map(row).collect() }
     }
     /// Which of `entries` are the same file again through a nested top-level folder (`TopFolders::twins`):
     /// what lists every top-level folder at once shows each file once, `prefer`'s first.
     pub fn twins(&self, entries: &[Entry], prefer: &str) -> Vec<bool> { self.0.borrow().tops.twins(entries, prefer) }
     /// Whether `dir` may be added as a top-level folder (`TopFolders::check`); nothing changes.
     pub fn check_folder(&self, dir: &Path) -> std::result::Result<PathBuf, AddError> { self.0.borrow().tops.check(dir) }
-    pub fn add_folder(&self, dir: &Path) -> std::result::Result<String, AddError> { let r = self.0.borrow_mut().tops.add(dir); self.folders_changed(); r }
+    pub fn add_folder(&self, dir: &Path) -> std::result::Result<String, AddError> { let r = self.0.borrow_mut().tops.add(dir); if let Ok(k) = &r { self.attach_folder(k); } self.folders_changed(); r }
+    /// Folder `key` out of this workspace; when no other holds it (or this is the app's own handle), out of Quiet.
     pub fn remove_folder(&self, key: &str) -> Result<()> {
+        if self.scope().is_some_and(|s| s.iter().any(|k| k == key)) {
+            let id = self.space();
+            if !self.change_spaces(|s| s.detach(&id, key))? { return Ok(()) }
+        }
         let mut sh = self.0.borrow_mut();
         if let Some(s) = sh.tops.store(key) { let _ = s.flush_view_state(); }
         sh.tops.remove(key)?;
@@ -131,6 +210,8 @@ impl SharedStore {
     pub fn adopt_folders(&self, added: Vec<fdl_core::top_folders::TopFolderEntry>) -> Vec<String> {
         let keys = added.iter().map(|e| e.key.clone()).collect();
         for e in added { self.0.borrow_mut().tops.adopt(e); }
+        let open = self.open_keys();
+        if let Err(e) = self.change_spaces(|s| s.adopt(&open)) { crate::logging::write(&format!("Could not save the workspaces: {e:#}")); }
         self.folders_changed();
         keys
     }
@@ -174,16 +255,19 @@ impl SharedStore {
     fn rows(&self, ordered: bool) -> Rows {
         let tops = self.top_folders().into_iter().map(|t| (t.0, t.1, t.3.is_some())).collect();
         let key = (self.0.borrow().entries_gen, ordered, self.top_rows(), tops);
-        if let Some((k, made)) = &self.0.borrow().rows && *k == key && let Some(rows) = made.upgrade() { return rows }
+        if let Some(rows) = self.0.borrow().rows.iter().find(|(k, _)| *k == key).and_then(|(_, made)| made.upgrade()) { return rows }
         let mut rows = if ordered { self.ordered_rows() } else {
-            let all: Vec<Entry> = self.0.borrow().entries.iter().flat_map(|(_, v)| v.iter().cloned()).collect();
+            let scope = self.scope();
+            let all: Vec<Entry> = self.0.borrow().entries.iter().filter(|(k, _)| k == LOOSE_KEY || scope.as_ref().is_none_or(|s| s.contains(k))).flat_map(|(_, v)| v.iter().cloned()).collect();
             self.with_top_rows(all)
         };
         rows.sort_by(crate::entries::newest_first);
         // as each window would make them (`Workspace::sync_note_rows`), so none needs a copy of its own
         for (f, title, icon) in crate::entries::note_faces(&rows) { rows[f].title = title; rows[f].icon = icon; }
         let rows = Arc::new(rows);
-        self.0.borrow_mut().rows = Some((key, Arc::downgrade(&rows)));
+        let made = &mut self.0.borrow_mut().rows;
+        made.retain(|(k, r)| k.0 == key.0 && *k != key && r.strong_count() > 0);
+        made.push((key, Arc::downgrade(&rows)));
         rows
     }
     /// 重命名 a top-level folder: its folder on disk (2.11). Ids and the key stay.
@@ -199,6 +283,8 @@ impl SharedStore {
     }
     /// The top-level folders in the order of `keys` (`TopFolders::arrange`); the one in front stays in front.
     pub fn arrange_tops(&self, keys: &[String]) -> Result<()> {
+        let (id, several) = (self.space(), self.scope().is_some());
+        if several { self.change_spaces(|s| s.arrange(&id, keys))?; }
         let mut sh = self.0.borrow_mut();
         let r = sh.tops.arrange(keys);
         let front = sh.active.clone().and_then(|k| sh.tops.folder(&k).filter(|r| r.store.is_some()).map(|r| r.path.clone())).or_else(|| sh.tops.first().map(|r| r.path.clone()));
@@ -240,8 +326,11 @@ impl SharedStore {
     }
     /// The top-level folder things go to when nothing else says: the active one, else the first.
     pub fn active_top(&self) -> Option<String> {
+        let scope = self.scope();
         let sh = self.0.borrow();
-        sh.active.clone().filter(|k| sh.tops.folder(k).is_some_and(|r| r.store.is_some())).or_else(|| sh.tops.first().map(|r| r.key.clone()))
+        let Some(scope) = scope else { return sh.active.clone().filter(|k| sh.tops.folder(k).is_some_and(|r| r.store.is_some())).or_else(|| sh.tops.first().map(|r| r.key.clone())) };
+        let open = |k: &&String| scope.contains(k) && sh.tops.folder(k).is_some_and(|r| r.store.is_some());
+        sh.active.as_ref().filter(open).or_else(|| scope.iter().find(open)).cloned()
     }
 
     // ---- routing
@@ -515,10 +604,11 @@ impl SharedStore {
     }
 
     fn ordered_rows(&self) -> Vec<Entry> {
+        let keys: Vec<String> = self.top_folders().into_iter().map(|t| t.0).collect();
         let sh = self.0.borrow();
-        let mut out = Vec::with_capacity(sh.entries.iter().map(|(_, rows)| rows.len()).sum::<usize>() + sh.tops.folders.len());
+        let mut out = Vec::with_capacity(sh.entries.iter().map(|(_, rows)| rows.len()).sum::<usize>() + keys.len());
         // and the files opened on their own while no top-level folder was open, last (`TopFolders::loose`)
-        for key in sh.tops.folders.iter().map(|r| r.key.as_str()).chain([LOOSE_KEY]) {
+        for key in keys.iter().map(String::as_str).chain([LOOSE_KEY]) {
             if let Some((_, rows)) = sh.entries.iter().find(|(k, _)| k == key) { out.extend(rows.iter().cloned()); }
         }
         drop(sh);
@@ -526,12 +616,17 @@ impl SharedStore {
     }
     /// `merge_entries` for the 回收站.
     pub fn merge_trash(&self, key: &str, fresh: Vec<TrashEntry>) -> Vec<TrashEntry> {
-        let mut sh = self.0.borrow_mut();
-        let order: Vec<String> = sh.tops.folders.iter().map(|r| r.key.clone()).collect();
-        match sh.trash.iter_mut().find(|(k, _)| k == key) { Some((_, v)) => *v = fresh, None => sh.trash.push((key.to_string(), fresh)) }
-        let mut out = vec![];
-        for k in order { if let Some((_, v)) = sh.trash.iter().find(|(x, _)| *x == k) { out.extend(v.iter().cloned()); } }
-        out
+        {
+            let sh = &mut *self.0.borrow_mut();
+            match sh.trash.iter_mut().find(|(k, _)| k == key) { Some((_, v)) => *v = fresh, None => sh.trash.push((key.to_string(), fresh)) }
+        }
+        self.listed_trash()
+    }
+    /// The 回收站 as last listed, the folders' in sidebar order.
+    pub fn listed_trash(&self) -> Vec<TrashEntry> {
+        let tops = self.top_folders();
+        let sh = self.0.borrow();
+        tops.iter().filter_map(|t| sh.trash.iter().find(|(k, _)| *k == t.0)).flat_map(|(_, v)| v.iter().cloned()).collect()
     }
     pub fn load(&self, id: &str) -> Result<Document> { self.on_res(id, |s| s.load(id)) }
     /// The file of `id` while it is still only in iCloud (#406).
@@ -557,9 +652,9 @@ impl SharedStore {
         let mut sh = self.0.borrow_mut();
         let mut lists = vec![];
         for r in sh.tops.folders.iter_mut() { if let Some(s) = r.store.as_mut() { lists.push((r.key.clone(), s.list_trash())); } }
-        let out = lists.iter().flat_map(|(_, v)| v.iter().cloned()).collect();
         sh.trash = lists;
-        out
+        drop(sh);
+        self.listed_trash()
     }
     pub fn restore(&mut self, id: &str) -> Result<bool> {
         let mut sh = self.0.borrow_mut();
@@ -843,6 +938,55 @@ mod tests {
         let mut tops = TopFolders::transient();
         tops.add(&o).unwrap(); tops.add(&o.join("inner")).unwrap();
         (o, SharedStore::with_top_folders(tops))
+    }
+
+    /// Two folders, a page in each, two workspaces: `work` holds B alone, the first both.
+    #[test]
+    fn a_window_sees_its_workspace_alone() {
+        let o = fdl_core::vfs::TestDir::new("quiet-spaces").canonical();
+        let mut tops = TopFolders::transient();
+        let key: Vec<String> = ["A", "B"].iter().map(|n| {
+            fdl_core::vfs::create_dir_all(o.join(n)).unwrap();
+            fdl_core::vfs::write(o.join(n).join(format!("in-{n}.md")), "text").unwrap();
+            tops.add(&o.join(n)).unwrap()
+        }).collect();
+        let app = SharedStore::with_top_folders(tops);
+        let titles = |rows: Rows| { let mut v: Vec<String> = rows.iter().filter(|e| e.meta.folder.is_none()).map(|e| e.title.clone()).collect(); v.sort(); v };
+        let first = app.in_space(app.space());
+        assert_eq!(titles(first.clone().list()), ["in-A", "in-B"]);
+        let open = app.open_keys();
+        let work = app.change_spaces(|s| s.add("Work", None, vec![key[1].clone()], &open)).unwrap();
+        let win = app.in_space(work.clone());
+        assert_eq!(titles(win.clone().list()), ["in-B"]);
+        assert_eq!(titles(win.listed_rows()), ["in-B"]);
+        assert_eq!(titles(first.mine(win.listed_rows())), ["in-A", "in-B"]);
+        // both windows' lists stay shared while nothing changed
+        assert!(Arc::ptr_eq(&first.rows(true), &first.rows(true)) && { let (a, b) = (first.rows(true), win.rows(true)); Arc::ptr_eq(&a, &first.rows(true)) && Arc::ptr_eq(&b, &win.rows(true)) });
+        // the folder in front is another workspace's: new pages go to this one's own
+        assert!(app.set_active_top(&key[0]) || app.active_top().as_deref() == Some(&key[0]));
+        assert_eq!((win.active_top(), first.active_top()), (Some(key[1].clone()), Some(key[0].clone())));
+        assert!(!win.holds(&key[0]) && first.holds(&key[0]));
+        // each its own 回收站
+        let a = first.listed_rows().iter().find(|e| e.title == "in-A").unwrap().id.clone();
+        app.delete(&a).unwrap();
+        assert_eq!((win.clone().list_trash().len(), first.clone().list_trash().len()), (0, 1));
+        // each its own order
+        first.arrange_tops(&[key[1].clone(), key[0].clone()]).unwrap();
+        assert_eq!(first.top_folders()[0].0, key[1]);
+        // out of one, it stays in the other; out of both, it is closed, its files as they were
+        first.remove_folder(&key[1]).unwrap();
+        assert!(!first.holds(&key[1]) && win.holds(&key[1]));
+        // a folder open already comes back with its key
+        assert_eq!(first.add_folder(&o.join("B")), Err(AddError::Open(key[1].clone())));
+        assert!(first.attach_folder(&key[1]) && first.holds(&key[1]));
+        first.remove_folder(&key[1]).unwrap();
+        win.remove_folder(&key[1]).unwrap();
+        assert!(app.top_path(&key[1]).is_none() && o.join("B").join("in-B.md").exists());
+        assert!(win.top_folders().is_empty() && win.active_top().is_none());
+        // the window goes to another, and what it gave its handle to with it
+        let page = win.clone();
+        win.set_space(&first.space());
+        assert_eq!(page.top_folders().len(), 1);
     }
 
     fn ids(s: &mut SharedStore, rel_end: &str) -> (String, String) {

@@ -105,6 +105,8 @@ impl Workspace {
         match Target::parse(url) {
             Err(e) => missing(self, &crate::localized_format!("无法打开链接：{}", "Could not open the link: {}", e), cx),
             Ok(Target::Doc { doc, block, comment, element, .. }) => {
+                let link = url.to_string();
+                if self.in_its_space(self.store.top_of(&doc), window, cx, move |w, window, cx| w.open_link_in(&link, how, window, cx)) { return }
                 // By id, which is unique across the top-level folders (W14).
                 if !self.entries.iter().any(|e| e.id == doc && e.meta.folder.is_none()) { return missing(self, tr("找不到这篇文档：它可能已被移走或删除，或者所在的文件夹不在侧栏里", "Document not found: it may have been moved or deleted, or its folder isn't in the sidebar"), cx) }
                 if !self.open_in(&doc, how, window, cx) { return }
@@ -130,6 +132,8 @@ impl Workspace {
                 if found.is_none() { missing(self, tr("已打开文档，但找不到那个块：文档可能已经改过", "Opened the document, but the block wasn't found: the document may have changed"), cx) }
             }
             Ok(Target::Folder { top, folder }) => {
+                let link = url.to_string();
+                if self.in_its_space(Some(top.clone()), window, cx, move |w, window, cx| w.open_link_in(&link, how, window, cx)) { return }
                 if !self.store.shown_tops().iter().any(|r| r.0 == top) { return missing(self, tr("找不到这个文件夹：它不在侧栏里", "Folder not found: it isn't in the sidebar"), cx) }
                 let id = match folder {
                     Some(id) if self.entries.iter().any(|e| e.id == id && e.meta.folder.is_some() && e.top == top) => id,

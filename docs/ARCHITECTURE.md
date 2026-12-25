@@ -190,6 +190,7 @@ This approach copies the entire document at each history step. A historical benc
 | `comments.rs` | 评论: threads (`Thread`, `Reply`), anchors (`spans`, `refit`, `strip`), text quotes (`Quote`, `extract`, `apply`), the three-way merge of threads (`merge3`) and the Markdown sidecar (`Sidecar`). See "Comments" above |
 | `pins.rs` | 置顶's own order across every top-level folder: each pin's `pin_order` key, new pins on top, keys for a drag that move only the moved pin. See docs/FORMAT.md |
 | `top_folders.rs` | `TopFolders`: the top-level folders the sidebar lists (`TopFolder`, each its own `Store` and `.quiet/`), this computer's list of them (`folders.json`), nesting checks and ids unique across them. See docs/design/workspaces.md |
+| `spaces.rs` | `Spaces`: this computer's workspaces (`spaces.json`), each some of the top-level folders in an order of its own, with the tabs and sidebar its window was left with; a lone one holds every folder. See docs/design/spaces.md |
 | `paste.rs` | HTML and Markdown to blocks, shared by paste and import |
 | `markdown.rs` | Markdown export |
 | `clip_html.rs` | Copied blocks as HTML for other apps, and Windows' CF_HTML envelope (written on copy, unwrapped on paste) |
@@ -235,7 +236,7 @@ Whiteboard and history modules in core:
 | `page_order.rs` | How pages sort (`Order`, `PageSort`, `SortDir`, a folder's own sort) and 最近访问时间's visits held still on screen: the folder pages and the sidebar's tree sort by it |
 | `urls.rs` / `pictures.rs` | What a link is and how it opens (URL rules, `follow`); decoding and storing pictures (raster, SVG, the board's) |
 | `entries.rs` | `Entries`, the window's pages and folders: read as a slice, changed only through `set` / `edit` / `take`, which move its `generation`; the sidebar's rows and the folder page's cards are rebuilt when it moves |
-| `shared_store.rs` | The `TopFolders` the windows share: each call goes to the top-level folder a document is in; each folder, one or many, shows as a row of the sidebar tree and a card on a folder page (`top_row`) |
+| `shared_store.rs` | The `TopFolders` the windows share: each call goes to the top-level folder a document is in; each folder, one or many, shows as a row of the sidebar tree and a card on a folder page (`top_row`). A window's handle looks through its workspace (`in_space`); the app's own, and `whole()`, through none |
 | `html.rs` / `printing.rs` / `transfer.rs` | HTML/PDF export, printing and import/export UI |
 | `clipboard.rs` | System clipboard HTML (macOS `public.html`, Windows CF_HTML, Linux `text/html`), our copies' clipboard item, and the simulated clipboard in script mode |
 | `tree_writes.rs` | Sidebar drops, renames and a file name following its title: shown at once, written off the window's thread, one at a time and by id (see the last section) |
@@ -243,6 +244,8 @@ Whiteboard and history modules in core:
 | `folder_page.rs` (with `folder_header.rs`, `thumb_style.rs`, `thumb_text.rs`) / `folder_card.rs` / `trash.rs` | A folder's page (header, cards or list, thumbnails), its folder cards and dragging into them, and the trash |
 | `masonry/` | A folder page's 瀑布流: the folder's pictures (listed off the main thread, `scan.rs`) and pages in columns by each card's shape (`layout.rs`), only the cards near the view built, each riding a spring to its place; subfolders as tiles or chips above; the picture viewer that grows out of a card and back (`viewer.rs`). Each folder's view and settings are this computer's (`folder-views.json` in the settings folder) |
 | `folder_tops.rs` | The top-level folders as the sidebar draws them: a top-level folder's row menu and the sidebar and main area with none open; adding, removing and renaming them is the library session's (`app/session/top_folders.rs`) |
+| `cloud/ui/shared.rs` | Shared workspaces on a self-hosted server: the group in Settings › Sync and the dialog of folders and people. See docs/design/cloud-teams.md |
+| `spaces.rs` | Workspaces as the window draws them: the switcher at the sidebar's top, its menu, a folder's menu of the workspaces holding it, the dialog making or changing one; going to one is the library session's (`app/session/top_folders.rs`) |
 | `templates.rs` | 新建 › 从模板新建 (the 新建 menu's submenu, the templates of the parent's top-level folder) and 存为模板 in the More and row menus |
 | `search.rs` | Search dialog and advanced search |
 | `docmenu.rs` / `docinfo.rs` / `modes.rs` | More menu, document information, edit/read mode switch and shortcut panel |

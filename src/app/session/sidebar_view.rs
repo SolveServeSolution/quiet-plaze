@@ -62,7 +62,9 @@ impl Workspace {
         let sort = (!self.drawer(window)).then(|| self.sidebar_sort_button(cx));
         let header = self.sidebar_header(Some(div().flex().items_center().gap(px(crate::design::HEADER_ACTIONS_GAP)).children(sort).children(add)), cx);
 
-        let nav = div().flex_none();
+        // The workspace this window shows, opening their menu.
+        let nav = div().flex_none().children((self.store.keeps_spaces() && !self.drawer(window))
+            .then(|| crate::spaces::switcher(&self.space_row(), self.space_menu.as_ref().is_some_and(|m| m.folder.is_none()), &self.more_bounds, &self.spaces_to(cx))));
 
         // 置顶 and 我的文档's heading stand still above the list, as 我的文档's own header (the
         // maintainer, 2026-11-25): the rows scroll under it, and so does the scrollbar's track.

@@ -312,7 +312,9 @@ pub fn menus(g: &mut Gallery, w: &mut Window, cx: &mut Cx) -> Div {
         .child(item("「…」菜单（子菜单、快捷键、勾选、不可用、危险）", drop(g, ("doc", 0), Button::ghost("doc-b").icon("ellipsis").has_popup(), doc, cx)))
         .child(item("新建菜单（插画图标）", drop(g, ("new", 0), Button::outline("new-b").icon("plus").label("新建").icon_end("chevron-down").has_popup(), new, cx)))
         .child(item("排序菜单（标题、勾选，选了不收起）", drop(g, ("sortm", 0), Button::ghost("sort-b").icon("sort-down").label("排序").has_popup(), sort, cx)))
-        .child(item("模式菜单（两行）", drop(g, ("modem", 0), Button::ghost("mode-b").label(mode).icon_end("chevron-down").has_popup(), modes, cx)));
+        .child(item("模式菜单（两行）", drop(g, ("modem", 0), Button::ghost("mode-b").label(mode).icon_end("chevron-down").has_popup(), modes, cx)))
+        .child(item("工作区切换（侧栏顶上的一行）", { let g = cx.entity().downgrade(); let to: crate::spaces::OnAct = std::rc::Rc::new(move |_, _, cx| { let _ = g.update(cx, |g, cx| g.say("点了「工作区」", cx)); });
+            crate::spaces::switcher(&crate::spaces::Row { id: String::new(), name: "工作".into(), color: 6, here: true, holds: false, only: false }, false, &Default::default(), &to).w(px(240.)) }));
     // the 数据库's
     let k = ("opt", 0);
     let (name, slot) = OPTIONS[g.at(k)];

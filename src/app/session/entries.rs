@@ -19,7 +19,7 @@ impl crate::app::Workspace {
 /// Every window takes `rows` (the library listed again), after this update, unless it holds them already.
 pub(crate) fn share_with_all(cx: &mut gpui::App, rows: Arc<Vec<Entry>>) {
     cx.defer(move |cx| for handle in crate::app::workspaces(cx).into_iter() {
-        let _ = handle.update(cx, |ws, _, cx| if !Arc::ptr_eq(&ws.entries.shared(), &rows) { ws.entries.set(rows.clone()); ws.sort(cx); cx.notify(); });
+        let _ = handle.update(cx, |ws, _, cx| { let rows = ws.store.mine(rows.clone()); if !Arc::ptr_eq(&ws.entries.shared(), &rows) { ws.entries.set(rows); ws.sort(cx); cx.notify(); } });
     });
 }
 

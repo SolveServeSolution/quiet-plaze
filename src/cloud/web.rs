@@ -1202,7 +1202,7 @@ pub fn connect(text: &str, _cx: &mut App) {
     use fdl_core::app_url::Connection;
     let Some(c) = Connection::parse(text) else {
         // the server's address alone: what's missing and where to get it
-        if let Some(base) = fdl_core::remote::cloud::local::address_only(text) { return set_setup(Some(Setup::Address { base, cloudflare: false })) }
+        if let Some(base) = fdl_core::remote::cloud::local::address_only(text) { return set_setup(Some(Setup::Address { base, cloudflare: false, google: false })) }
         return own_failed(super::ui::own::not_a_link());
     };
     if PAGE.with(|p| p.borrow().user.is_some()) {
@@ -1271,7 +1271,7 @@ pub fn dismiss_setup(_cx: &mut App) { set_setup(None) }
 pub fn await_token(_recover: Option<String>, _cx: &mut App) {}
 pub fn recover(_token: Option<&str>, _base: &str, _cx: &mut App) {}
 /// A browser holds one server at a time and nothing of one it left: what's needed to connect to it.
-pub fn reconnect(base: &str, _cx: &mut App) { set_setup(Some(Setup::Address { base: base.to_string(), cloudflare: false })) }
+pub fn reconnect(base: &str, _cx: &mut App) { set_setup(Some(Setup::Address { base: base.to_string(), cloudflare: false, google: false })) }
 /// 输入恢复码 (cloud-e2ee-removal.md): the worker answers `recovered`.
 pub fn e2ee(act: super::E2eeAct, _cx: &mut App) {
     match act {

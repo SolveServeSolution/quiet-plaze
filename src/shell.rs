@@ -5,6 +5,8 @@ use gpui::{actions, Anchor, AnyWindowHandle, App, Pixels, Point};
 
 actions!(workspace, [NewDoc, OpenFile, OpenFolder, ImportDoc, ImportFolder, ImportFromApps, ToggleSidebar, ToggleLayout, RevealInSidebar, FocusSearch, FindInDoc, ReplaceInDoc, OpenSettings, OpenAbout, CheckForUpdates, CloseWindow, Quit,
     HideApp, HideOthers, ShowAll, Minimize, Zoom, ToggleFullScreen, ToggleDarkMode]);
+// 工作区 (`spaces`): its menu, a new one, the next and the previous.
+actions!(workspace, [SwitchWorkspace, NewWorkspace, NextWorkspace, PreviousWorkspace]);
 // 前往 › 后退 / 前进 / 上层文件夹 (`nav_history`), 放大 / 缩小 / 实际大小 (`zoom`), 编辑 / 阅读 and the
 // 快捷键 drawer (`modes`): pages and boards bind them in their own key contexts too.
 actions!(nav_history, [GoBack, GoForward, GoUp]);

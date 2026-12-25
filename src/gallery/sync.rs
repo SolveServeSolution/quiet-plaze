@@ -12,9 +12,9 @@ use fdl_core::remote::cloud::status::*;
 
 type Cx<'a> = Context<'a, Gallery>;
 
-const STATES: [(&str, &str); 23] = [("sync-off", "云同步关"), ("signed-out", "未登录"), ("closed-beta", "不在测试名单"), ("signing-in", "登录中"), ("synced", "已同步"), ("syncing", "同步中"), ("attention", "需要处理"), ("offline", "离线"), ("full", "空间满"), ("expired", "登录过期"), ("locked", "旧加密文件夹打不开"),
+const STATES: [(&str, &str); 26] = [("sync-off", "云同步关"), ("signed-out", "未登录"), ("closed-beta", "不在测试名单"), ("signing-in", "登录中"), ("synced", "已同步"), ("syncing", "同步中"), ("attention", "需要处理"), ("offline", "离线"), ("full", "空间满"), ("expired", "登录过期"), ("locked", "旧加密文件夹打不开"),
     ("own-setup", "自己的服务器"), ("own-token", "等令牌"), ("own-deploying", "部署中"), ("own-connected", "已连接"), ("own-link", "添加设备"),
-    ("own-known", "之前连接过"), ("own-address", "只有地址"), ("own-address-cf", "只有地址·有授权"), ("own-recover", "找回等令牌"), ("own-keep", "部署后存链接"), ("own-gone", "连接断开"), ("own-bad", "认不出链接")];
+    ("own-known", "之前连接过"), ("own-address", "只有地址"), ("own-address-cf", "只有地址·有授权"), ("own-recover", "找回等令牌"), ("own-keep", "部署后存链接"), ("own-gone", "连接断开"), ("own-bad", "认不出链接"), ("own-google", "公司服务器登录"), ("own-shared", "共享工作区"), ("own-member", "成员")];
 
 fn sample(state: &str) -> CloudStatus {
     if let Some(own) = state.strip_prefix("own-") {
@@ -23,14 +23,16 @@ fn sample(state: &str) -> CloudStatus {
         if own == "deploying" { return CloudStatus { setup: Some(Setup::Deploying { step: 3, of: 6 }), ..Default::default() } }
         let addr = "https://quiet-sync.han.workers.dev";
         if own == "known" { return CloudStatus { setup: Some(Setup::Choose), known: vec![addr.into(), "https://sync.han.example".into()], ..Default::default() } }
-        if own == "address" || own == "address-cf" { return CloudStatus { setup: Some(Setup::Address { base: addr.into(), cloudflare: own == "address-cf" }), ..Default::default() } }
+        if own == "address" || own == "address-cf" { return CloudStatus { setup: Some(Setup::Address { base: addr.into(), cloudflare: own == "address-cf", google: false }), ..Default::default() } }
+        if own == "google" { return CloudStatus { setup: Some(Setup::Address { base: "https://sync.han.example".into(), cloudflare: false, google: true }), ..Default::default() } }
         if own == "recover" { return CloudStatus { setup: Some(Setup::Token { china: false, recover: Some(addr.into()) }), ..Default::default() } }
         if own == "bad" { return CloudStatus { setup: Some(Setup::Failed { message: crate::cloud::ui::own::not_a_link().into() }), ..Default::default() } }
         let mut s = Cloud::sample("synced");
         s.account = AccountState::SignedIn { email: String::new(), name: "Quiet".into(), picture: None };
         s.usage = Some(fdl_core::remote::cloud::api::Usage { current: 312 << 20, history: 41 << 20, quota: 4 << 30, pending: 0 });
         s.sign_ins.clear();
-        s.server = Some(OwnServer { base: "https://quiet-sync.han.workers.dev".into(), info: Some(fdl_core::remote::cloud::api::ServerInfo { version: "0.2.2".into(), storage: "do".into(), region: "apac".into(), key: "set".into(), quota: 4 << 30 }), cloudflare: true });
+        s.server = Some(OwnServer { base: "https://quiet-sync.han.workers.dev".into(), info: Some(fdl_core::remote::cloud::api::ServerInfo { version: "0.2.2".into(), storage: "do".into(), region: "apac".into(), key: "set".into(), quota: 4 << 30, google: None }), cloudflare: true });
+        if own == "shared" || own == "member" { teams(&mut s, own == "member") }
         if own == "keep" { s.setup = Some(Setup::Keep { link: "https://quiet-sync.han.workers.dev/pair#qk_5k2m7q3x9w4z6v8t2r5n7p3c4d6f8h2j4k6m8n2p4q6r8s".into(), app_link: "quietmd://open?view=sync&connect=https%3A%2F%2Fquiet-sync.han.workers.dev%2Fpair%23qk_5k2m7q3x9w4z6v8t2r5n7p3c4d6f8h2j4k6m8n2p4q6r8s".into() }) }
         if own == "gone" { s.account = AccountState::Expired { email: String::new() }; for f in s.folders.iter_mut().filter(|f| f.library.is_some()) { f.state = SyncState::Attention(Reason::SignIn) } }
         if own == "link" { s.setup = Some(Setup::Link { link: "https://quiet-sync.han.workers.dev/pair#qp_5k2m7q3x9w4z6v8t2r5n7p3c4d".into(), app_link: "quietmd://open?view=sync&connect=https%3A%2F%2Fquiet-sync.han.workers.dev%2Fpair%23qp_5k2m7q3x9w4z6v8t2r5n7p3c4d".into(), expires: Some(fdl_core::remote::cloud::now() + 600_000), key: false }) }
@@ -55,6 +57,21 @@ fn sample(state: &str) -> CloudStatus {
     s
 }
 
+/// A company's server with two shared workspaces: its owner's look, or a member's with one folder still to bring down.
+fn teams(s: &mut CloudStatus, member: bool) {
+    use fdl_core::remote::cloud::api::{GoogleServer, Workspace, WorkspaceMember};
+    let srv = s.server.as_mut().unwrap();
+    (srv.base, srv.cloudflare) = ("https://sync.han.example".into(), false);
+    let info = srv.info.as_mut().unwrap();
+    (info.version, info.google) = ("docker".into(), Some(GoogleServer { client_id: String::new(), domains: vec!["han.example".into()] }));
+    let person = |n: &str| WorkspaceMember { email: format!("{}@han.example", n.to_lowercase()), name: Some(n.into()) };
+    let role = if member { "member" } else { "owner" };
+    let here = s.folders.iter().find_map(|f| f.library.clone()).unwrap_or_default();
+    s.workspaces = vec![Workspace { id: "w1".into(), name: "Product".into(), role: role.into(), libraries: vec![here, "lib-x".into()], members: vec![person("Mei"), person("Harvey")] },
+        Workspace { id: "w2".into(), name: "Finance".into(), role: role.into(), libraries: vec![], members: vec![person("Mei")] }];
+    if member { s.member = true; s.usage = None; s.deleted.clear(); s.account = AccountState::SignedIn { email: "mei@han.example".into(), name: "Mei".into(), picture: None } }
+}
+
 /// Acts only say what they would do.
 fn on(cx: &mut Cx) -> OnAct {
     let me = cx.entity().downgrade();
@@ -71,11 +88,11 @@ pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
     let on = on(cx);
     let now = fdl_core::remote::cloud::now();
     let picked = g.at(("sync-state", 0)).min(STATES.len() - 1);
-    // two rows, Quiet's service and a server of one's own: one would run past the window
-    let (mut seg, mut own) = (Segmented::new("sync-states"), Segmented::new("sync-own-states"));
+    // rows, Quiet's service, a server of one's own and a company's: one would run past the window
+    let (mut seg, mut own, mut team) = (Segmented::new("sync-states"), Segmented::new("sync-own-states"), Segmented::new("sync-team-states"));
     for (i, (key, label)) in STATES.iter().enumerate() {
         let s = Segment::new(("sync-st", i), *label).selected(picked == i).on_click(tap(cx, move |g, _, _| { g.pick.insert(("sync-state", 0), i); }));
-        if key.starts_with("own-") { own = own.child(s) } else { seg = seg.child(s) }
+        if matches!(*key, "own-google" | "own-shared" | "own-member") { team = team.child(s) } else if key.starts_with("own-") { own = own.child(s) } else { seg = seg.child(s) }
     }
     // the home, or one of its pages (the folded rows open on the home)
     const SUBS: [(Option<page::Sub>, &str); 6] = [(None, "首页"), (Some(page::Sub::SignIns), "登录方式"), (Some(page::Sub::Devices), "登录的设备"), (Some(page::Sub::Space), "云端空间"), (Some(page::Sub::Export), "导出数据"), (Some(page::Sub::Conflicts), "待确认的改动")];
@@ -85,7 +102,7 @@ pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
         subs = subs.child(Segment::new(("sync-sub", i), *label).selected(sub == i).on_click(tap(cx, move |g, _, _| { g.pick.insert(("sync-sub", 0), i); })));
     }
     let view = page::View { sub: SUBS[sub].0, elsewhere: true, deleted: true };
-    let live = div().flex().flex_col().gap(px(16.)).child(seg).child(own).child(subs)
+    let live = div().flex().flex_col().gap(px(16.)).child(seg).child(own).child(team).child(subs)
         .child(div().w(px(640.)).child(page::page(&sample(STATES[picked].0), view, &on, None, None)));
 
     // every sync state of a folder's row

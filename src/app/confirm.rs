@@ -45,10 +45,12 @@ impl Workspace {
             Confirm::SaveFailed => self.resolve_save_failed(true, window, cx),
             Confirm::Migrate(_) => self.migrate_library(window, cx),
             Confirm::RemoveFolder(key, _) => self.remove_folder(&key, window, cx),
+            Confirm::DeleteWorkspace(id, ..) => self.delete_space(&id, window, cx),
             Confirm::RemoveFromCloud(key, _) => self.remove_from_cloud(&key, cx),
             Confirm::ClearBrowser(_) => crate::cloud::Cloud::sign_in(cx),
             Confirm::DeleteAccount(_) => crate::cloud::Cloud::delete_account(cx),
             Confirm::RotateKey => crate::cloud::Cloud::rotate_key(cx),
+            Confirm::Unshare(id, _) => crate::cloud::Cloud::unshare(&id, cx),
             Confirm::Import { what, target } => self.import_dropped(what, target, window, cx),
             Confirm::Convert { id, markdown, .. } => self.convert_doc(&id, markdown, window, cx),
             Confirm::AddFolder(ask) => self.add_asked_folder(ask, window, cx),
@@ -244,6 +246,13 @@ impl Workspace {
                 crate::l10n::tr("移除", "Remove"),
                 false,
             ),
+            Confirm::DeleteWorkspace(_, name, n) => (
+                crate::localized_format!("删除工作区「{}」？", "Delete the workspace “{}”?", name),
+                if *n > 0 { crate::localized_count!(*n, "其中 {} 个文件夹不在其他工作区里，会从侧栏移除。文件夹里的文件不会删除。", "{} folder is in no other workspace and leaves the sidebar. No files are deleted.", "{} folders are in no other workspace and leave the sidebar. No files are deleted.", n) }
+                else { crate::l10n::tr("它的文件夹都还在其他工作区里，文件不会删除。", "Its folders stay in your other workspaces. No files are deleted.").to_string() },
+                crate::l10n::tr("删除工作区", "Delete Workspace"),
+                true,
+            ),
             Confirm::RemoveFromCloud(_, name) if crate::platform::web_client() => (
                 crate::localized_format!("从云端删除「{}」？", "Remove “{}” from the cloud?", name),
                 crate::l10n::tr("云端的这个文件夹会删除，所有设备都不再同步它，这个浏览器里的副本也会移除；其他设备上已有的文件会保留。30 天内可以在 设置 › 同步 里找回。", "The folder is removed from the cloud and stops syncing on all your devices; the copy in this browser goes too, and files already on your other devices stay. You can restore it in Settings › Sync for 30 days.").to_string(),
@@ -289,6 +298,12 @@ impl Workspace {
                 crate::l10n::tr("旧的连接链接会立即失效，已经连接的设备不受影响。新的链接只显示一次。", "The old connection link stops working at once; devices already connected stay connected. The new link is shown only once.").to_string(),
                 crate::l10n::tr("更换密钥", "Change Key"),
                 false,
+            ),
+            Confirm::Unshare(_, name) => (
+                crate::localized_format!("停止共享「{}」？", "Stop sharing “{}”?", name),
+                crate::l10n::tr("成员会马上失去访问权限。文件夹还在服务器和你的设备上；成员电脑上已有的副本会留着，不再同步。", "Members lose access right away. The folders stay on the server and on your devices; copies already on members’ computers stay there and no longer sync.").to_string(),
+                crate::l10n::tr("停止共享", "Stop Sharing"),
+                true,
             ),
             Confirm::Convert { markdown, losses, .. } => (
                 if *markdown { crate::l10n::tr("转换为 Markdown？", "Convert to Markdown?") } else { crate::l10n::tr("转换为 Quiet 文档？", "Convert to a Quiet document?") }.to_string(),

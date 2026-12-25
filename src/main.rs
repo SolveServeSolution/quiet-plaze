@@ -158,6 +158,7 @@ mod sidebar_drop;
 mod folder_card;
 mod folders;
 mod folder_tops;
+mod spaces;
 mod file_history;
 mod pin_drag;
 mod profile;
@@ -294,16 +295,24 @@ pub(crate) fn main_window_options(scripted: bool, at: Option<Bounds<Pixels>>, cx
     }
 }
 
-/// The main window, at `at` or else the remembered spot.
+/// The main window, at `at` or else the remembered spot, on the workspace last in front.
 pub(crate) fn open_main_window(scripted: bool, at: Option<Bounds<Pixels>>, cx: &mut App) {
+    open_window_on(None, scripted, at, |window, cx| { devtools::start(window, cx); selftest::start(window, cx); }, cx)
+}
+
+/// A main window on workspace `space`, beside those open.
+pub(crate) fn open_space_window(space: String, at: Option<Bounds<Pixels>>, cx: &mut App) {
+    open_window_on(Some(space), devtools::scripted(), at, app::devtools::opened, cx)
+}
+
+fn open_window_on(space: Option<String>, scripted: bool, at: Option<Bounds<Pixels>>, shown: fn(&mut Window, &mut App), cx: &mut App) {
     let mut options = main_window_options(scripted, at, cx);
     // Opened for a link that asks to stay behind (`quiet open`): no keyboard, not in front on Windows.
     if local_files::opening_behind() { options.focus = false }
     let options = devtools::parked(options, cx);
-    let open = app::open_workspace(options, |window, cx| {
-        devtools::start(window, cx);
-        selftest::start(window, cx);
-        cx.new(|cx| app::Workspace::new(window, cx))
+    let open = app::open_workspace(options, move |window, cx| {
+        shown(window, cx);
+        cx.new(|cx| app::Workspace::new(space, window, cx))
     }, cx);
     cx.spawn(async move |_| { open.await.expect("open window"); }).detach();
 }
@@ -318,6 +327,7 @@ fn start(existed: bool, scripted: bool, background: bool, opening: impl FnOnce()
     // No top-level folder is fatal: one that can't be opened shows as such in the sidebar.
     let (tops, failed) = perf::timed("opening.wait", opening);
     perf::timed("store", || cx.set_global(shared_store::SharedStore::with_top_folders(tops)));
+    cx.global::<shared_store::SharedStore>().load_spaces();
     let mut moved = vec![];
     cx.global::<shared_store::SharedStore>().each(|s| moved.extend(s.migrated.take()));
     for r in moved { changelog::migrated(&r); }
@@ -345,7 +355,10 @@ fn start(existed: bool, scripted: bool, background: bool, opening: impl FnOnce()
     let quiet = background && failed.is_none() && (cfg!(target_os = "macos") || tray::keeps_running());
     if quiet { logging::write("started at login: no window") }
     // Started to open files too: they come in its tabs once it has listed its folders (`Incoming::deliver`).
-    else { perf::timed("window.open", || open_main_window(scripted, None, cx)) }
+    else {
+        perf::timed("window.open", || open_main_window(scripted, None, cx));
+        app::session::top_folders::reopen(cx);
+    }
     // A synced library (or one used elsewhere) moves to real folders only once the user agrees.
     if let store::MigrationState::NeedsConsent(r) = store::Store::migration_state(&store::Store::active_dir()) && crate::prefs::migrate_ask_due()
         && let Some(ws) = cx.windows().into_iter().find_map(|w| crate::app::Win::of(w, cx)) {

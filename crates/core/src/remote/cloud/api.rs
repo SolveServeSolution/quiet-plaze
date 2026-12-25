@@ -47,6 +47,7 @@ pub const ERRORS: &[(&str, u16)] = &[
     ("unauthorized", 401),
     ("forbidden", 403),
     ("closed_beta", 403),
+    ("owner_only", 403),
     ("not_found", 404),
     ("head_moved", 409),
     ("missing_objects", 409),
@@ -94,6 +95,8 @@ pub fn error_from(status: u16, body: &[u8], now: u64) -> Error {
     let retry = b.as_ref().and_then(|b| b.error.retry_after);
     match (code, status) {
         ("closed_beta", _) => Error::Auth(CLOSED_BETA.into()),
+        // a member of someone's server asked for what is its owner's: the session is fine
+        ("owner_only", _) => Error::Other(msg),
         ("unauthorized" | "forbidden", _) => Error::Auth(msg),
         // A refusal not in the service's words (a proxy's, a VPN's, Cloudflare's own page in front of a
         // server of one's own) says nothing about the sign-in: tried again like the network, never taken
@@ -272,6 +275,9 @@ pub struct Library {
     /// An encrypted library made from a plaintext one: when the service let go of the plaintext (§8).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plaintext_purged: Option<u64>,
+    /// On a server of one's own: the workspace it is shared in ([`Workspace`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
 }
 
 impl Library {
@@ -658,7 +664,35 @@ impl Status {
 /// A self-hosted server (`Status::server`): the code's version, where files are kept (`do`: Durable
 /// Objects, `r2`), the region its data went to, whether a key is set (`set`, `weak`, `missing`), the space.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ServerInfo { pub version: String, pub storage: String, pub region: String, pub key: String, pub quota: u64 }
+pub struct ServerInfo {
+    pub version: String, pub storage: String, pub region: String, pub key: String, pub quota: u64,
+    /// Its people sign in with Google (docs/design/cloud-teams.md).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub google: Option<GoogleServer>,
+}
+
+/// The desktop client to ask Google with, and the domains whose people may sign in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoogleServer { pub client_id: String, pub domains: Vec<String> }
+
+/// The id a server of one's own knows its owner by; anyone else signed in to it is a member.
+pub const OWNER: &str = "u_owner";
+
+/// Some of a server's folders (a folder is in one at most) and who may open them. `role`: the asker's, `owner` or `member`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Workspace { pub id: String, pub name: String, pub role: String, pub libraries: Vec<String>, pub members: Vec<WorkspaceMember> }
+
+/// `name`: Google's, once they have signed in there.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceMember { pub email: String, #[serde(default)] pub name: Option<String> }
+
+/// `GET /v1/workspaces`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Workspaces { pub workspaces: Vec<Workspace> }
+
+/// `PATCH /v1/workspaces/:id`: the whole of each.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeWorkspace { pub name: String, pub libraries: Vec<String>, pub members: Vec<String> }
 
 /// `POST /v1/auth/pair` (self-hosted): the server key or a one-time pairing code (`qp_…`), for a session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

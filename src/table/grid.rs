@@ -255,6 +255,7 @@ impl TableView {
     /// Add a record at the end (or under `group`), with what the view's filter and the group imply.
     pub(crate) fn add_record(&mut self, group: Option<&query::Group>, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_edit(true, window, cx);
+        if !self.gridded(cx) { return self.add_to_view(window, cx) }
         let (with, first) = {
             let st = self.state.read(cx);
             let Some(t) = st.doc.base.table(self.table) else { return };
@@ -293,6 +294,7 @@ pub(crate) fn mouse_move(v: &mut TableView, ev: &MouseMoveEvent, window: &mut Wi
     let mut drag = v.drag.take().unwrap();
     match &mut drag {
         Drag::ColWidth { x0, w0, w, .. } => *w = (*w0 + px_ - *x0).max(MIN_WIDTH),
+        Drag::Bar { x0, per, days, moved, .. } => { *moved |= (px_ - *x0).abs() > 4.; if *moved { *days = ((px_ - *x0) / *per).round() as i64; } }
         Drag::Select => {
             if let Some(cell) = v.hit_cell(ev.position, t, &cols) && let Some(s) = v.sel.as_mut() { s.head = cell; }
             // near the edges the grid scrolls along
@@ -361,6 +363,7 @@ fn mouse_up_inner(v: &mut TableView, window: &mut Window, cx: &mut Context<Table
         Drag::ColWidth { field, w, w0, .. } => if (w - w0).abs() >= 1. { v.edit_view(cx, |view| { view.opts.widths.insert(field, w.round()); }); },
         Drag::Select | Drag::Thumb { .. } => {}
         Drag::Fill { rect, to } => fill_drop(v, rect, to, cx),
+        Drag::Bar { rec, part, days, moved, .. } => views::drop_bar(v, rec, part, days, moved, window, cx),
         Drag::ColMove { field, to: Some(to), x, off, .. } => {
             let order = {
                 let st = v.state.read(cx);
@@ -923,15 +926,21 @@ fn scrollbars(v: &TableView, max_x: f32, max_y: f32, size_: Size<f32>, (lx, ly):
 }
 
 /// A 分组 header line: fold triangle, the field's name, the group's value, its count.
-fn group_row(v: &TableView, t: &Table, g: &query::Group, top: f32, frozen_w: f32, cx: &Context<TableView>) -> AnyElement {
-    let key = g.key.clone();
+/// A group's value as its header shows it.
+pub(crate) fn group_label(t: &Table, g: &query::Group) -> AnyElement {
     let f = t.field(g.field);
-    let label: AnyElement = match (&g.value, f) {
+    match (&g.value, f) {
         (Value::Select(ids), Some(f)) if !ids.is_empty() => div().flex().items_center().gap(px(4.))
             .children(ids.iter().filter_map(|id| f.option(*id)).map(|o| if f.ty == FieldType::Person { person(&o.name, o.color).into_any_element() } else { tag(&o.name, o.color).into_any_element() })).into_any_element(),
         _ if g.label.is_empty() => div().text_color(Theme::text_placeholder()).child(crate::l10n::label("空")).into_any_element(),
         _ => div().text_color(Theme::text()).child(ui_text(cell::one_line(&g.label))).into_any_element(),
-    };
+    }
+}
+
+fn group_row(v: &TableView, t: &Table, g: &query::Group, top: f32, frozen_w: f32, cx: &Context<TableView>) -> AnyElement {
+    let key = g.key.clone();
+    let f = t.field(g.field);
+    let label = group_label(t, g);
     let group = g.clone();
     let _ = v;
     div().id(SharedString::from(format!("tb-group-{}", g.key))).group("tb-group").absolute().left_0().right_0().top(px(top)).h(px(group_h())).flex().items_center().gap(px(6.))

@@ -86,12 +86,13 @@ pub fn page(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>, input
         return match &s.account {
             // the home as with Quiet's service, the server's card for the account's, no 登录方式
             AccountState::SignedIn { .. } => match view.sub {
-                None => body.children(match &s.setup { Some(Setup::Keep { link, app_link }) => Some(super::own::keep_notice(link, app_link, on)), _ => None }).children(alerts(s, on)).child(crate::cloud::ui::own::server_card(s, srv, on)).child(folders(s, view, on, local)).child(links_of(s, on, true)).child(super::own::footer(on)),
+                None => body.children(match &s.setup { Some(Setup::Keep { link, app_link }) => Some(super::own::keep_notice(link, app_link, on)), _ => None }).children(alerts(s, on)).child(crate::cloud::ui::own::server_card(s, srv, on)).children(super::shared::group_of(s, on)).child(folders(s, view, on, local)).child(links_of(s, on, true)).child(super::own::footer(on)),
                 Some(Sub::SignIns | Sub::Devices) => body.child(devices_of(&s.devices, on, true)),
                 Some(Sub::Space) => body.child(storage(s)).children(super::space::space(s.space.as_ref().unwrap_or(&Default::default()), s, on)),
                 Some(Sub::Export) => body.child(data(s.export.as_ref(), on)),
                 Some(Sub::Conflicts) => body.child(conflicts(s, on)),
             },
+            AccountState::SigningIn => body.child(signing_in(on)).children(local.map(|l| folders(s, view, on, Some(l)))),
             _ => body.child(crate::cloud::ui::own::disconnected(srv, s, on, inputs)).children(local.map(|l| folders(s, view, on, Some(l)))),
         };
     }
@@ -205,6 +206,8 @@ fn links_of(s: &CloudStatus, on: &OnAct, own: bool) -> Div {
     let devices = if s.devices.is_empty() { String::new() } else { crate::localized_count!(s.devices.len(), "{} 台", "{}", "{}", s.devices.len()) };
     let mut rows: Vec<(Sub, String, Option<AnyElement>)> = vec![(Sub::SignIns, ways.join(tr("、", ", ")), None), (Sub::Devices, devices, None), (Sub::Export, export, None)];
     if own { rows.remove(0); }
+    // a member's folders are the owner's to pack up
+    if s.member { rows.retain(|r| r.0 != Sub::Export) }
     let g = geo();
     let n = rows.len();
     group("sync-links", None, rows.into_iter().enumerate().map(|(i, (sub, note, lead))| {
@@ -243,7 +246,7 @@ pub fn signed_out(error: Option<&str>, on: &OnAct) -> Card {
     // No account at all: a server in one's own Cloudflare account (cloud-self-host.md), free, phones and the web too.
     let card = card.when(crate::cloud::selfhost_entries(), |c| c.child(div().pt(px(4.)).flex().flex_col().items_center().gap(px(2.))
         .child(div().text_size(px(geo().text_xs)).line_height(px(geo().text_xs * 1.5)).text_color(color::muted_foreground()).child(tr("不想注册账号？", "Rather not make an account?")))
-        .child(Button::link("sync-own-entry").sized(ButtonSize::Sm).label(tr("用你自己的 Cloudflare 账号免费同步", "Sync free through your own Cloudflare account")).on_click(send(on, Act::UseOwn)))));
+        .child(Button::link("sync-own-entry").sized(ButtonSize::Sm).label(tr("用你自己的 Cloudflare 账号免费同步", "Sync free through your own Cloudflare account")).on_click(send(on, Act::UseOwn)).relative().children(crate::devtools::anchor_probe("sync-own-entry")))));
     let Some(e) = error else { return card };
     let text = if e == fdl_core::remote::cloud::api::CLOSED_BETA {
         tr("Quiet 云同步正在封闭测试，这个账号还不在测试名单里。可以换一个账号登录。", "Quiet sync is in a closed beta, and this account isn't on the list yet. You can sign in with another account.").to_string()
@@ -440,10 +443,12 @@ pub fn folders(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>) ->
     let g = geo();
     let signed_in = matches!(s.account, AccountState::SignedIn { .. });
     let (mut places, add, drives, mut under) = local.map_or((Default::default(), None, Default::default(), Default::default()), |l| (l.rows, Some(l.add), l.drives, l.under));
-    let mut rows: Vec<AnyElement> = if s.folders.is_empty() {
+    // a member syncs what is shared with them, nothing of their own (cloud-teams.md)
+    let shown: Vec<&FolderSync> = s.folders.iter().filter(|f| !s.member || f.library.is_some() || s.paired.contains_key(&f.key)).collect();
+    let mut rows: Vec<AnyElement> = if s.member && shown.is_empty() { vec![] } else if shown.is_empty() {
         vec![div().px(px(g.item_px)).py(px(g.item_py)).text_size(px(g.text)).text_color(color::muted_foreground()).child(if web() { tr("这个浏览器里还没有打开文件夹。", "No folders are open in this browser yet.") } else if phone_like() { tr("这台设备上还没有文件夹。", "There are no folders on this device yet.") } else { tr("这台电脑上还没有文件夹。", "There are no folders on this computer yet.") }).into_any_element()]
-    } else { s.folders.iter().map(|f| folder_row(f, signed_in, on, places.remove(&f.key), drives.get(&f.key).map(String::as_str), s.paired.contains_key(&f.key)).children(under.remove(&f.key)).into_any_element()).collect() };
-    rows.extend(add);
+    } else { shown.into_iter().map(|f| folder_row(f, signed_in && !s.member, on, places.remove(&f.key), drives.get(&f.key).map(String::as_str), s.paired.contains_key(&f.key)).children(under.remove(&f.key)).into_any_element()).collect() };
+    if !s.member { rows.extend(add) }
     // a fold row closed at the end of the card is its last row
     let fold = |which: Fold, open: bool, label: String, last: bool| crate::design::rows::card_edges(div(), false, last && !open).id(SharedString::from(format!("sync-fold-{which:?}"))).w_full().px(px(g.item_px)).py(px(g.item_py)).flex().items_center().gap(px(8.)).cursor_pointer()
         .hover(|d| d.bg(color::accent()))
@@ -455,18 +460,20 @@ pub fn folders(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>) ->
     if signed_in && !s.elsewhere.is_empty() {
         let n = s.elsewhere.len();
         rows.push(fold(Fold::Elsewhere, view.elsewhere, crate::localized_count!(n, "云端还有 {} 个文件夹", "{} more folder in the cloud", "{} more folders in the cloud", n), s.deleted.is_empty()));
-        if view.elsewhere { rows.extend(s.elsewhere.iter().map(|l| elsewhere_row(l, on).pl(px(24.)).into_any_element())) }
+        if view.elsewhere { rows.extend(s.elsewhere.iter().map(|l| elsewhere_row(l, on, !s.member).pl(px(24.)).into_any_element())) }
     }
     if signed_in && !s.deleted.is_empty() {
         rows.push(fold(Fold::Deleted, view.deleted, crate::localized_format!("最近删除（{}）", "Recently removed ({})", s.deleted.len()), true));
         if view.deleted { rows.extend(s.deleted.iter().map(|d| deleted_row(d, on).pl(px(24.)).into_any_element())) }
     }
+    if rows.is_empty() { return div() }
     group("sync-folders", Some(tr("文件夹", "Folders")), rows)
 }
 
 /// A library in the cloud with no folder here: name, size, when it last changed, and 同步到这台电脑 (one
 /// click: the folder appears in the sidebar, in 文稿, and syncs).
-pub fn elsewhere_row(l: &Library, on: &OnAct) -> Div {
+/// `own`: 从云端删除 is offered (not to a member of someone's server).
+pub fn elsewhere_row(l: &Library, on: &OnAct, own: bool) -> Div {
     let files = crate::localized_count!(l.files as usize, "{} 个文件", "{} file", "{} files", count(l.files));
     let desc = format!("{} · {files} · {}", size(l.bytes), crate::localized_format!("更新于 {}", "Changed {}", ago(l.updated)));
     // encrypted by an older version, and no keys here: no name to show or to download it under until the recovery code opens it
@@ -479,7 +486,7 @@ pub fn elsewhere_row(l: &Library, on: &OnAct) -> Div {
             // #725: the button puts it in 文稿; here it goes where you choose (a computer's save panel).
             let elsewhere = (!web() && !phone_like() && !locked).then(|| (tr("同步到其他位置…", "Sync to Another Location…").to_string(), Act::Download(l.id.clone(), l.name.clone())));
             let code = locked.then(|| (tr("输入恢复码…", "Enter Recovery Code…").to_string(), Act::RecoverWords));
-            elsewhere.into_iter().chain(code).chain([(tr("从云端删除…", "Remove from Cloud…").into(), Act::Ask(super::space::Ask::Remove { lib: l.id.clone(), name: if locked { tr("加密的文件夹", "Encrypted folder").to_string() } else { l.name.clone() } }))]).collect()
+            elsewhere.into_iter().chain(code).chain(own.then(|| (tr("从云端删除…", "Remove from Cloud…").into(), Act::Ask(super::space::Ask::Remove { lib: l.id.clone(), name: if locked { tr("加密的文件夹", "Encrypted folder").to_string() } else { l.name.clone() } })))).collect()
         }, true, on)))
 }
 

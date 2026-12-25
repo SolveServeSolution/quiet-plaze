@@ -236,6 +236,9 @@ pub struct Config {
     /// The libraries this device knows are end-to-end encrypted (cloud-e2ee.md): synced with the account's keys.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub encrypted: std::collections::BTreeSet<String>,
+    /// The libraries shared with other people (cloud-teams.md), as last listed: a clash there is never settled by the later write.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub shared: std::collections::BTreeSet<String>,
     /// Since when (ms) none of the account's folders has been encrypted, while this device still has the old keys ([`Home::keys_no_longer_needed`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plaintext_since: Option<u64>,
@@ -536,6 +539,12 @@ impl Home {
     }
 
     /// The last device log entry this device has seen (not secret, kept with its keys): the service can't roll it back.
+    /// Which of the account's folders are shared with other people, for the next sync of each.
+    pub fn note_shared(&self, libs: &[Library]) {
+        let shared: std::collections::BTreeSet<String> = libs.iter().filter(|l| l.workspace.is_some()).map(|l| l.id.clone()).collect();
+        if self.load().shared != shared { let _ = self.update(|c| c.shared = shared); }
+    }
+
     pub fn trusted(&self) -> Option<(u64, String)> { self.kept().and_then(|k| k.trusted) }
     fn set_trusted(&self, t: &(u64, String)) {
         let Some(mut k) = self.kept() else { return };
@@ -832,6 +841,18 @@ impl Api {
     /// Ends the sessions of the device with this id on the end-to-end device log (removed there).
     pub fn revoke_device(&self, device: &str) -> Result<api::Revoked> { self.call("DELETE", &format!("/v1/sessions?device={device}"), None) }
     pub fn libraries(&self) -> Result<Vec<Library>> { self.call::<Libraries>("GET", "/v1/libraries", None).map(|l| l.libraries) }
+    /// The workspaces shared here: the owner's all, a member's own (cloud-teams.md).
+    pub fn workspaces(&self) -> Result<Vec<api::Workspace>> { self.call::<api::Workspaces>("GET", "/v1/workspaces", None).map(|w| w.workspaces) }
+    /// The owner's: workspace `id` made what `c` says; None: a new one.
+    pub fn share(&self, id: Option<&str>, c: &api::ChangeWorkspace) -> Result<api::Workspace> {
+        let new = match id { Some(_) => None, None => Some(self.call::<api::Workspace>("POST", "/v1/workspaces", Some(serde_json::json!({ "name": c.name })))?) };
+        let id = id.or(new.as_ref().map(|w| w.id.as_str())).expect("one of the two");
+        let r = self.call("PATCH", &format!("/v1/workspaces/{id}"), Some(serde_json::to_value(c).expect("encodes")));
+        // refused (an address of another company): the one just made for it goes too
+        if r.is_err() && new.is_some() { let _ = self.unshare(id); }
+        r
+    }
+    pub fn unshare(&self, id: &str) -> Result<()> { self.call::<serde_json::Value>("DELETE", &format!("/v1/workspaces/{id}"), None).map(|_| ()) }
     pub fn create(&self, name: &str) -> Result<Library> { self.call("POST", "/v1/libraries", Some(serde_json::to_value(NewLibrary { name: name.into(), format: api::FORMAT, ..Default::default() }).expect("encodes"))) }
     pub fn remove(&self, id: &str) -> Result<()> { self.call::<serde_json::Value>("DELETE", &format!("/v1/libraries/{id}"), None).map(|_| ()) }
     /// The library's name, on every device that names its folder after it (the web, a phone's first download).
@@ -1427,8 +1448,11 @@ fn sync_inner(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused:
         let part = if s.bytes.1 == 0 { these } else { (these as u128 * s.bytes.0.min(s.bytes.1) as u128 / s.bytes.1 as u128) as u64 };
         progress(Phase::FirstUpload, (files + s.files.0).min(all_files), all_files, Some(((bytes + part).min(all_bytes), all_bytes)));
     };
-    // Who made the head: when, and whether on this computer (another app here: a preview, the CLI).
-    let other = |c: Option<&str>| c.and_then(|c| remote.commit_obj(c).ok()).map(|c| engine::Other { time: c.time, same_machine: c.device == run.device.id || conflict::same_computer(&c.device_name, &run.device.name, cfg!(target_family = "wasm")) });
+    // Who made the head: when, and whether on this computer (another app here: a preview, the CLI). In a folder
+    // shared with people a computer's name says nothing (two of them have a "MacBook Pro"): only its id does.
+    // shortcut: one's own second device counts as someone else there; tell people apart once a commit names its person.
+    let shared = run.home.load().shared.contains(&link.library);
+    let other = |c: Option<&str>| c.and_then(|c| remote.commit_obj(c).ok()).map(|c| engine::Other { time: c.time, same_machine: c.device == run.device.id || !shared && conflict::same_computer(&c.device_name, &run.device.name, cfg!(target_family = "wasm")), shared });
     let mut o = Options::new(&copy, &message);
     o.record_conflict = Some(&record);
     o.other = Some(&other);

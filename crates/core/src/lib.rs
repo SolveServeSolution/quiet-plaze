@@ -71,6 +71,7 @@ pub mod remote;
 pub mod search;
 pub mod shown;
 pub mod siyuan;
+pub mod spaces;
 pub mod spacing;
 pub mod spell;
 pub mod store;

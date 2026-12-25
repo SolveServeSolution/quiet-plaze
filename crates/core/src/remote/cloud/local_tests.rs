@@ -222,6 +222,37 @@ fn history(root: &Path, path: &str) -> Vec<String> {
     o.versions_of(path).into_iter().filter_map(|v| o.blob(v.sha.as_deref()?, Some(path))).map(|b| String::from_utf8_lossy(&b).into_owned()).collect()
 }
 
+/// In a folder shared with other people the same clash, online, is the person's to settle even when the two
+/// computers have one name; paragraphs apart still go together, and one's own other apps here (by id) don't ask.
+#[test]
+fn a_clash_between_people_is_asked_about() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::with_id(&cloud, "MacBook Pro", "id-ann"), Pc::with_id(&cloud, "MacBook Pro", "id-bea"));
+    a.write("周报.xml", &xml(&["one", "two", "three"]));
+    let lib = a.on(None).library;
+    a.sync().unwrap();
+    b.on(Some(&lib));
+    b.sync().unwrap();
+    let mut l = a.api().libraries().unwrap();
+    l[0].workspace = Some("w_1".into());
+    for pc in [&a, &b] { pc.home.note_shared(&l); assert!(pc.home.load().shared.contains(&lib)); }
+    a.write("周报.xml", &xml(&["one (Ann)", "two", "three"]));
+    b.write("周报.xml", &xml(&["one", "two", "three (Bea)"]));
+    a.sync().unwrap();
+    assert!(b.sync().unwrap().1.conflicts.is_empty(), "different paragraphs: nothing to ask");
+    a.sync().unwrap();
+    a.write("周报.xml", &xml(&["one (Ann)", "two (Ann)", "three (Bea)"]));
+    b.write("周报.xml", &xml(&["one (Ann)", "two (Bea)", "three (Bea)"]));
+    a.sync().unwrap();
+    assert_eq!(b.sync().unwrap().1.conflicts.len(), 1);
+    let recs = conflict::load(&b.home.data, "k", "周报.xml");
+    assert!(format!("{:?}", recs[0].1).contains("two (Ann)"), "{:?}", recs[0].1);
+    // Shared no more: as before, the later write's.
+    l[0].workspace = None;
+    a.home.note_shared(&l);
+    assert!(a.home.load().shared.is_empty());
+}
+
 /// Both changed the same paragraph while online (B's edit a minute old): no one is asked, the later
 /// write's paragraph is everywhere, and the one it replaced is in the history to take back. A small
 /// clash made offline goes the same way.

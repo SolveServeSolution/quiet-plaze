@@ -152,7 +152,7 @@ impl Workspace {
         self.close_menus();
         let place = self.place_name(parent.as_deref());
         // Never a folder already open here, nor one around or inside it.
-        let skip: Vec<PathBuf> = self.store.top_folders().into_iter().map(|(_, _, p, _)| p).collect();
+        let skip: Vec<PathBuf> = self.store.whole().top_folders().into_iter().map(|(_, _, p, _)| p).collect();
         let keys = self.dialog_focus.handle.clone();
         let view = cx.new(|cx| crate::import_apps::ImportApps::new(parent, place, skip, keys, cx));
         self.import_apps = Some(self.layer_on(view, |w| &mut w.import_apps, Self::import_ask, window, cx));

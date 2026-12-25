@@ -153,6 +153,7 @@ fn reason(r: &Reason) -> String {
         Reason::Upgrade => "update Quiet".into(),
         Reason::FirstChoice => "both this folder and the cloud have files: `quiet sync now FOLDER --merge` puts them together, or `quiet sync clone` downloads into a new folder".into(),
         Reason::LibraryGone => "its cloud copy was removed (restorable for 30 days at app.quiet.md/account)".into(),
+        Reason::NotShared => "it is no longer shared with you; the files here are untouched".into(),
         Reason::OtherSync => "this folder also syncs with GitHub".into(),
         Reason::LocalOnly => "this folder is only on this device".into(),
         Reason::Local { message } | Reason::Other { message } => message.clone(),

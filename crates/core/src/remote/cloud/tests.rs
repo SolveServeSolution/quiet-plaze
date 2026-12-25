@@ -533,6 +533,8 @@ fn status_and_records_round_trip() {
         setup: Some(Setup::Link { link: "https://quiet-sync.example.workers.dev/pair#qp_x".into(), app_link: "quietmd://open?view=sync".into(), expires: Some(9), key: false }),
         known: vec!["https://sync.example.com".into()],
         sync_off: true,
+        member: true,
+        workspaces: vec![api::Workspace { id: "w1".into(), name: "Team".into(), role: "member".into(), libraries: vec!["lib1".into()], members: vec![] }],
         space: None,
         e2ee: E2ee { recovering: true, recover_error: Some("x".into()) },
     };

@@ -96,7 +96,7 @@ impl RenderOnce for Calendar {
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| { cx.stop_propagation(); let (y, m) = step(vy, vm, by); if let Some(f) = &nav { f(y, m, window, cx) } })
         };
         let caption = div().relative().h(px(CELL)).flex().items_center().justify_center()
-            .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).text_color(color::foreground()).child(if crate::l10n::english() { format!("{} {vy}", month_name(vm)) } else { format!("{vy}年{vm}月") }))
+            .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).text_color(color::foreground()).child(month_title(vy, vm)))
             .child(div().absolute().left_0().child(arrow("prev", "chevron-left", -1)))
             .child(div().absolute().right_0().child(arrow("next", "chevron-right", 1)));
         let shift = usize::from(self.monday);
@@ -157,6 +157,9 @@ impl RenderOnce for Calendar {
         div().id(self.id).p(px(12.)).flex().flex_col().child(caption).child(grid)
     }
 }
+
+/// A month as a heading.
+pub fn month_title(y: i64, m: u32) -> String { if crate::l10n::english() { format!("{} {y}", month_name(m)) } else { format!("{y}年{m}月") } }
 
 fn month_name(m: u32) -> &'static str {
     ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][(m.clamp(1, 12) - 1) as usize]

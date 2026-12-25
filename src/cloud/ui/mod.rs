@@ -16,6 +16,7 @@ pub mod email;
 pub mod mobile;
 pub mod own;
 pub mod page;
+pub mod shared;
 pub mod sidebar;
 pub mod space;
 
@@ -126,6 +127,14 @@ pub enum Act {
     Deploy,
     /// A one-time link and QR code for another device.
     PairDevice,
+    /// Sign in to the company's server at this address with Google.
+    GoogleHere(String),
+    /// The dialog of a shared workspace (its id), or a new one's.
+    Share(Option<String>),
+    /// Ask, then stop sharing a workspace (id, name).
+    Unshare(String, String),
+    /// A workspace shared with this person, as a workspace here: its folders come down (id).
+    OpenShared(String),
     /// Ask, then make a new server key.
     RotateKey,
     UpgradeServer,
@@ -322,6 +331,10 @@ pub fn reason(f: &FolderSync, r: &Reason, quota: Option<u64>) -> (String, Vec<Fi
         Reason::LibraryGone => (
             tr("这个文件夹已从云端删除，30 天内可以找回。这台电脑上的文件都还在。", "This folder was removed from the cloud and can be restored for 30 days. The files on this computer are untouched.").to_string(),
             vec![fix(tr("找回", "Restore"), Act::Restore(f.library.clone().unwrap_or_default()), true), fix(tr("重新上传", "Upload again"), Act::Toggle(key.clone(), true), false)],
+        ),
+        Reason::NotShared => (
+            tr("这个文件夹不再和你共享，已停止同步。这台电脑上的文件都还在。", "This folder is no longer shared with you, so it stopped syncing. The files on this computer are untouched.").to_string(),
+            vec![fix(tr("取消同步", "Stop Syncing"), Act::Toggle(key.clone(), false), true)],
         ),
         Reason::OtherSync => (
             tr("这个文件夹也在用 GitHub 同步。一个文件夹只能用一种同步方式。", "This folder also syncs with GitHub. A folder can use only one kind of sync.").to_string(),

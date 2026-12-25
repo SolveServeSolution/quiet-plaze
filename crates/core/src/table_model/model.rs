@@ -451,6 +451,11 @@ pub struct ColorRule {
     pub color: u8,
 }
 
+/// 时间线's scale: a day's width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scale { Day, #[default] Week, Month }
+
 /// A view's settings, all of it saved (as one JSON object in `_views`).
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -478,6 +483,9 @@ pub struct ViewOpts {
     /// 日历 / 甘特: start and end 日期 fields.
     pub date: Option<FieldId>,
     pub end: Option<FieldId>,
+    /// 时间线: how much of it shows at once.
+    #[serde(skip_serializing_if = "is_default")]
+    pub scale: Scale,
     /// Group headers folded shut, by their key (`query::Group::key`).
     pub folded: HashSet<String>,
 }

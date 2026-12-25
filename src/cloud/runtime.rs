@@ -78,6 +78,10 @@ pub enum Event {
     Flush(Sender<()>),
     /// What the person's own server says of itself (its version, storage, key), asked with the account.
     Server(api::ServerInfo),
+    /// Google's page for a company's server, to open in the browser.
+    Page(String),
+    /// The workspaces shared on it, asked with this session.
+    Workspaces(String, Vec<api::Workspace>),
     /// Setting up a server of one's own: a deploy's step under way ([`Setup`]), a link to show, or what went wrong.
     Setup(Option<fdl_core::remote::cloud::status::Setup>),
     /// Connected to (or deployed and connected to) the server at this address: sync with it from now on.
@@ -159,6 +163,7 @@ pub struct Runtime {
     last_focus_pull: Option<Instant>,
     /// The person's own server's account of itself (None: Quiet's service, or not asked yet).
     pub server: Option<api::ServerInfo>,
+    pub workspaces: Vec<api::Workspace>,
     /// Setting up or connecting to a server of one's own, or adding a device to it (the Sync page shows it).
     pub setup: Option<fdl_core::remote::cloud::status::Setup>,
     /// Servers of one's own connected to before (`local::known_servers`), read at start and on a switch.
@@ -190,7 +195,7 @@ impl Runtime {
         let rt = Runtime {
             http, home, events: tx, token: None, device: None, workers: HashMap::new(), states: HashMap::new(),
             usage: None, libraries: vec![], sessions: vec![], deleted: vec![], export: None, space: None, signing_in: None, sign_ins: vec![], adding: None, sign_in_error: None, joining: vec![], linking: Default::default(), last_account: None, account_retry: None, account_busy: Default::default(), last_focus_pull: None, e2ee: Default::default(), off: false, wanting: false,
-            server: None, setup: None, known: vec![], cloudflare: false,
+            server: None, workspaces: vec![], setup: None, known: vec![], cloudflare: false,
         };
         (rt, rx)
     }
@@ -208,8 +213,16 @@ impl Runtime {
         self.e2ee = Default::default();
         self.known = local::known_servers(&self.home.data);
         self.cloudflare = false;
+        self.workspaces.clear();
         self.states.clear(); self.libraries.clear(); self.sessions.clear(); self.deleted.clear(); self.sign_ins.clear(); self.joining.clear(); self.linking.clear();
         boot(self.home.clone(), self.events.clone());
+    }
+
+    /// What the server of one's own says of itself, asked signed out too: whether it takes Google sign-ins.
+    pub fn ask_server(&self) {
+        if !self.home.self_hosted() { return }
+        let (home, http, tx) = (self.home.clone(), self.http.clone(), self.events.clone());
+        background("cloud-server", move || if let Some(info) = home.api(http, local::platform()).status().ok().and_then(|s| s.server) { let _ = tx.send(Event::Server(info)); });
     }
 
     /// HTTP for another address (a server being connected to or deployed), through the same proxies (`remote::proxy`).
@@ -294,11 +307,14 @@ impl Runtime {
             net_ok();
             if let Some(url) = home.load().user.and_then(|u| u.picture) { fetch_avatar(&home, &*api.http, &url) }
             let (usage, sign_ins) = me.ok().map(|m| (m.usage, m.sign_ins)).unzip();
-            if home.self_hosted() && let Some(info) = api.status().ok().and_then(|s| s.server) { let _ = tx.send(Event::Server(info)); }
+            if home.self_hosted() {
+                if let Some(info) = api.status().ok().and_then(|s| s.server) { let _ = tx.send(Event::Server(info)); }
+                if let Ok(w) = api.workspaces() { let _ = tx.send(Event::Workspaces(token.clone(), w)); }
+            }
             let mut libraries = api.libraries().map_err(|e| log(&format!("cloud: the account's folders: {e}"))).ok();
             // an encrypted folder's name is sealed: opened here, or left empty (locked: no keys here yet);
             // none encrypted for 35 days, the old keys go (cloud-e2ee-removal.md)
-            if let Some(libs) = &mut libraries { home.open_names(&api, libs, &mut NAMES.lock().unwrap_or_else(|e| e.into_inner())); home.keys_no_longer_needed(libs) }
+            if let Some(libs) = &mut libraries { home.open_names(&api, libs, &mut NAMES.lock().unwrap_or_else(|e| e.into_inner())); home.keys_no_longer_needed(libs); home.note_shared(libs) }
             let _ = tx.send(Event::Account { token: api.token.clone(), usage, sign_ins, libraries, sessions: api.sessions().ok(), deleted: api.deleted().ok(), export: api.exports().ok().map(|e| e.into_iter().next()) });
         });
     }

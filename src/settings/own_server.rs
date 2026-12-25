@@ -31,7 +31,7 @@ pub fn inputs(cx: &mut Context<SettingsView>) -> Inputs {
         cx.set_global(Boxes { connect, token, domain, _subs: subs });
     }
     let b = cx.global::<Boxes>();
-    let boxed = |id: &'static str, e: &Entity<crate::input::TextField>| crate::design::Field::new(id).w_full().child(div().flex_1().min_w_0().flex().child(e.clone())).into_any_element();
+    let boxed = |id: &'static str, e: &Entity<crate::input::TextField>| crate::design::Field::new(id).w_full().child(div().flex_1().min_w_0().flex().relative().child(e.clone()).children(crate::devtools::anchor_probe(id))).into_any_element();
     let f = cx.try_global::<Flow>().cloned().unwrap_or_default();
     Inputs { connect: boxed("sync-own-connect-field", &b.connect), token: boxed("sync-own-token-field", &b.token), domain: boxed("sync-own-domain-field", &b.domain), connect_open: f.connect_open, domain_open: f.domain_open }
 }

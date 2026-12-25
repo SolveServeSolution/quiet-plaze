@@ -66,6 +66,8 @@ impl Workspace {
     /// is in front now (what follows, a heading or a block to reach, acts on it).
     pub(crate) fn open_in(&mut self, id: &str, how: OpenIn, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let id = self.note_or(id);
+        let there = id.clone();
+        if self.in_its_space(self.store.top_of(&id), window, cx, move |w, window, cx| { w.open_in(&there, how, window, cx); }) { return false }
         let now = self.target_now();
         // History belongs to this tab, even when another tab shows its destination.
         let history = how == OpenIn::Here && self.nav.going.as_ref().is_some_and(|(_, to)| to == &id);
@@ -132,7 +134,7 @@ impl Workspace {
 
     /// `st` into the `Workspace`'s fields; what was there comes back, parked. A page still being
     /// read for the one leaving is opened when it comes back.
-    fn install(&mut self, mut st: Box<TabState>, cx: &mut Context<Self>) -> Box<TabState> {
+    pub(crate) fn install(&mut self, mut st: Box<TabState>, cx: &mut Context<Self>) -> Box<TabState> {
         if self.history_open(cx) { self.close_history(cx); }
         self.remember_scroll(cx);
         let reading = self.opening.take().or_else(|| self.downloading.take());
@@ -385,8 +387,10 @@ impl Workspace {
         self.tabs.save_task = None;
         let front = self.saved_target_now();
         let Some(saved) = self.tabs.saved(&front) else { return };
-        let mut s = self.store.settings();
         let tabs = serde_json::to_value(saved).ok();
+        self.store.keep_session(|s| s.tabs = tabs.clone());
+        // the library's settings too, for builds before workspaces
+        let mut s = self.store.settings();
         if s.tabs == tabs { return }
         s.tabs = tabs;
         if let Err(e) = self.store.save_settings(&s) { crate::logging::write(&format!("Could not save the tabs: {e:#}")); }
@@ -401,7 +405,7 @@ impl Workspace {
     /// others when they come forward. False when there was none, or nothing of it is still there.
     pub(crate) fn restore_tabs(&mut self, reveal: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.frame != crate::quick_note::Frame::Main { return false }
-        let Some(saved) = self.store.settings().tabs.and_then(|v| serde_json::from_value::<SavedNode>(v).ok()) else { return false };
+        let Some(saved) = self.store.session().tabs.and_then(|v| serde_json::from_value::<SavedNode>(v).ok()) else { return false };
         let mut panes = vec![];
         let mut focus = None;
         let Some(root) = self.restored_node(saved, &mut panes, &mut focus, cx) else { return false };

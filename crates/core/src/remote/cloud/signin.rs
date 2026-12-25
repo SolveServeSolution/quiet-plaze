@@ -75,8 +75,12 @@ pub struct Pending {
 }
 
 /// Opens the port and makes Google's address; the caller opens it in the browser and then [`Pending::wait`]s.
-pub fn begin() -> Result<Pending> {
-    let client = desktop_client_id();
+pub fn begin() -> Result<Pending> { begin_as(desktop_client_id()) }
+
+/// [`begin`] with a company's own desktop client (its server's `GoogleServer`), whose secret that server alone has.
+pub fn begin_with(client_id: &str) -> Result<Pending> { begin_as((client_id.into(), String::new())) }
+
+fn begin_as(client: (String, String)) -> Result<Pending> {
     if client.0.is_empty() { return Err(not_set_up()) }
     let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| Error::Local(format!("can't open a port for the sign-in: {e}")))?;
     let port = listener.local_addr().map_err(|e| Error::Local(e.to_string()))?.port();

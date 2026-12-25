@@ -32,6 +32,8 @@ pub fn act(act: Act, window: &mut Window, cx: &mut App) {
     Cloud::set_pop(None, cx);
     ask_window(window, Ask::Acted, cx);
     match act {
+        // on a company's server, its Google and not Quiet's
+        Act::SignIn | Act::SignInAgain if let Some(base) = Cloud::status(cx).server.as_ref().filter(|s| s.info.as_ref().is_some_and(|i| i.google.is_some())).map(|s| s.base.clone()) => Cloud::google_here(&base, cx),
         Act::SignIn => Cloud::sign_in(cx),
         Act::SignInApple => Cloud::sign_in_apple(cx),
         Act::SignInEmail => if crate::platform::web_client() { Cloud::sign_in_with(crate::cloud::Provider::Email, cx) } else { ask_window(window, Ask::SignInEmail { link: false }, cx) },
@@ -154,6 +156,17 @@ pub fn act(act: Act, window: &mut Window, cx: &mut App) {
         #[cfg(target_family = "wasm")]
         Act::SaveLink(_) => {}
         Act::PairDevice => Cloud::pair_device(cx),
+        Act::GoogleHere(base) => Cloud::google_here(&base, cx),
+        Act::Share(id) => ask_window(window, Ask::Share(id), cx),
+        Act::Unshare(id, name) => ask_window(window, Ask::Confirm(Confirm::Unshare(id, name)), cx),
+        Act::OpenShared(id) => {
+            let s = Cloud::status(cx);
+            if let Some(w) = s.workspaces.iter().find(|w| w.id == id) {
+                let here = s.folders.iter().filter(|f| f.library.as_ref().is_some_and(|l| w.libraries.contains(l))).map(|f| f.key.clone()).collect();
+                let a = Ask::OpenShared { name: w.name.clone(), here, missing: shared::missing(s, w) };
+                ask_window(window, a, cx)
+            }
+        }
         Act::RotateKey => ask_window(window, Ask::Confirm(Confirm::RotateKey), cx),
         Act::UpgradeServer => Cloud::upgrade_server(cx),
         Act::DismissSetup => Cloud::dismiss_setup(cx),

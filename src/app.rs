@@ -118,6 +118,7 @@ fn menu_bar(markdown: bool) -> Vec<Menu> {
                 MenuItem::action(tr("新建笔记窗口", "New Note Window"), crate::quick_note::QuickNew),
                 MenuItem::action(tr("打开 Markdown 文件…", "Open Markdown File…"), OpenFile),
                 MenuItem::action(tr("添加文件夹…", "Add Folder…"), OpenFolder),
+                MenuItem::action(tr("新建工作区…", "New Workspace…"), crate::shell::NewWorkspace),
                 // 打开 uses things where they are; 导入 copies them in: two groups.
                 MenuItem::separator(),
                 MenuItem::action(tr("导入为文档…", "Import as Document…"), ImportDoc),
@@ -241,6 +242,9 @@ fn menu_bar(markdown: bool) -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action(tr("显示上一个标签页", "Show Previous Tab"), crate::tabs::PreviousTab),
                 MenuItem::action(tr("显示下一个标签页", "Show Next Tab"), crate::tabs::NextTab),
+                MenuItem::action(tr("切换工作区…", "Switch Workspace…"), crate::shell::SwitchWorkspace),
+                MenuItem::action(tr("上一个工作区", "Previous Workspace"), crate::shell::PreviousWorkspace),
+                MenuItem::action(tr("下一个工作区", "Next Workspace"), crate::shell::NextWorkspace),
                 MenuItem::action(tr("向右分屏", "Split Right"), crate::tabs::SplitRight),
                 MenuItem::action(tr("向下分屏", "Split Down"), crate::tabs::SplitDown),
                 MenuItem::separator(),
@@ -288,6 +292,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-n", crate::quick_note::QuickNew, None),
         // ⌘W closes the tab in front (the window with its last one), as a browser does
         KeyBinding::new("cmd-w", crate::tabs::CloseTab, None),
+        KeyBinding::new("cmd-shift-k", crate::shell::SwitchWorkspace, None),
         KeyBinding::new("cmd-shift-w", CloseWindow, None),
         KeyBinding::new("cmd-q", Quit, None),
     ]);
@@ -384,6 +389,8 @@ pub enum Confirm {
     Migrate(crate::store::ConsentReason),
     /// 从侧栏移除 a top-level folder (key, name): the folder and its files stay.
     RemoveFolder(String, String),
+    /// A workspace gone: its id and name, and how many folders leave the sidebar with it.
+    DeleteWorkspace(String, String, usize),
     /// Cloud sync's 从云端删除 for a top-level folder (key, name): its files here stay.
     RemoveFromCloud(String, String),
     /// 管理空间's 清空回收站 for one top-level folder (key, name, how many items), then 检查未使用资源 there.
@@ -401,6 +408,8 @@ pub enum Confirm {
     DeleteAccount(String),
     /// Settings › Sync's 更换密钥 for a server of one's own: the old link stops working.
     RotateKey,
+    /// 停止共享 a workspace of that server (id, name).
+    Unshare(String, String),
     /// 转换为 Markdown / 转换为 Quiet 文档 when the other format drops something.
     Convert { id: String, markdown: bool, losses: Vec<crate::markdown::Loss> },
     /// Dropped on the sidebar from outside: import it into the library there?
@@ -547,6 +556,9 @@ pub struct Workspace {
     pub(crate) create: Entity<crate::folders::CreateMenu>,
     /// The account row's menu (web client, iOS), open: the row's bounds when it was pressed (`hang` places the menu).
     pub account_menu: Option<Bounds<Pixels>>,
+    /// The workspaces' menu open (`spaces`), and the dialog making or changing one.
+    pub(crate) space_menu: Option<crate::spaces::Menu>,
+    pub(crate) space_edit: Option<Layer<crate::spaces::Edit>>,
     /// A breadcrumb's "…" open: the crumbs it folds, where its menu hangs.
     pub crumb_menu: Option<(Vec<crate::folders::Crumb>, Point<Pixels>, Anchor)>,
     /// Moves and renames shown before they are on disk (`tree_writes.rs`).
@@ -595,6 +607,8 @@ pub struct Workspace {
     pub email_login: Option<Layer<crate::cloud::ui::email::EmailLogin>>,
     /// 输入恢复码 for a folder still end-to-end encrypted, while its dialog is open (`cloud::ui::e2ee`).
     pub e2ee_recover: Option<Layer<crate::cloud::ui::e2ee::Form>>,
+    /// 共享工作区's dialog (Settings › Sync, a server of one's own).
+    pub shared_edit: Option<Layer<crate::cloud::ui::shared::Edit>>,
     /// The tab in front's 版本历史: its drawer, the version in the page's place (`app::versions`).
     pub versions: Entity<crate::history::Versions>,
     /// Which `versions` the window follows (`watch_versions`).
@@ -695,26 +709,23 @@ impl Workspace {
             if !handle.is_active(cx).is_some_and(|yes| yes) || handle.entity(cx).is_ok_and(|e| e.entity_id() == me) { continue }
             let (entries, trash) = (entries.clone(), trash.map(<[_]>::to_vec));
             let _ = handle.update(cx, |ws, _, cx| {
-                ws.entries.set(entries); if let Some(trash) = trash { ws.trash = trash; } ws.sort(cx);
+                ws.entries.set(ws.store.mine(entries)); if let Some(trash) = trash { ws.trash = ws.store.my_trash(trash); } ws.sort(cx);
                 cx.notify();
             });
         }
     }
 
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::new_window(false, window, cx)
-    }
-
-    pub fn new_window(quick: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        fdl_core::perf::timed("workspace", || Self::build_window(quick, None, None, window, cx))
+    /// A main window on workspace `space` (`None`: the one in front).
+    pub fn new(space: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        fdl_core::perf::timed("workspace", || Self::build_window(false, None, space, None, window, cx))
     }
 
     /// A window of its own for `document` (`None`: a new quick note); document windows share the sidebar preference.
     pub fn new_document_window(document: Option<String>, opener: Option<crate::quick_note::Opener>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::build_window(true, document, opener, window, cx)
+        Self::build_window(true, document, None, opener, window, cx)
     }
 
-    fn build_window(quick: bool, document: Option<String>, opener: Option<crate::quick_note::Opener>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn build_window(quick: bool, document: Option<String>, space: Option<String>, opener: Option<crate::quick_note::Opener>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         use crate::quick_note::Frame;
         let frame = if !quick { Frame::Main } else if document.is_some() { Frame::Document } else { Frame::Quick };
         crate::prefs::load();
@@ -724,7 +735,13 @@ impl Workspace {
         // cloud sync: Settings › Sync, the sidebar's marks and the conflict bars follow its status
         if cx.has_global::<crate::cloud::Cloud>() { cx.observe_global::<crate::cloud::Cloud>(|_, cx| cx.notify()).detach(); }
         if !cx.has_global::<SharedStore>() { cx.set_global(SharedStore::open()); }
-        let mut store = cx.global::<SharedStore>().clone();
+        let app = cx.global::<SharedStore>().clone();
+        // A page's window looks through the workspace its folder is in, a quick note's through the one the notes go to.
+        let mut store = app.in_space(space.or_else(|| match frame {
+            Frame::Main => None,
+            Frame::Document => app.space_holding(&app.top_of(document.as_deref()?)?),
+            Frame::Quick => app.space_holding(&app.quick_note_folder()?),
+        }).unwrap_or_else(|| app.space()));
         // A big library's first listing goes on in the background (`loading`).
         let listed = fdl_core::perf::timed("listing", || crate::app::loading::begin(&mut store, cx));
         let start_later = listed.is_none();
@@ -772,6 +789,7 @@ impl Workspace {
                         }
                     }
                     crate::app::settings::reread(this, cx);
+                    if this.frame == Frame::Main { this.store.space_in_front(); }
                     if let Some(id) = &this.current { crate::quick_note::used(id, cx); }
                     // Several windows share one top-level folder in front: the one coming forward
                     // puts its own back (its pasted images, its look).
@@ -799,6 +817,7 @@ impl Workspace {
             cx.on_app_quit(|this, cx| {
                 crate::quick_note::persist(cx);
                 this.remember_scrolls(cx); this.flush_view_state(); this.save_tabs(); this.save_place(cx);
+                if this.frame == Frame::Main { this.store.space_open(); }
                 // A save on another thread lands, and a rename or move still on its way is made, before the app goes.
                 this.finish_save_job(cx);
                 if !this.store.file_task_busy() { this.settle_tree_writes(cx); }
@@ -843,7 +862,7 @@ impl Workspace {
         let (sidebar_open, sidebar_width) = if quick && document.is_none() { crate::quick_note::new_window_sidebar(opener, settings.sidebar_width.unwrap_or(theme::SIDEBAR_WIDTH)) } else { (!crate::prefs::prefs().sidebar_closed, settings.sidebar_width.unwrap_or(theme::SIDEBAR_WIDTH)) };
         let focus = cx.focus_handle();
         let folder_page = crate::folder_page::FolderPage::default();
-        let (settings_view, settings_sub) = Self::settings_view(store.clone(), focus.clone(), folder_page.tracker(), window, cx);
+        let (settings_view, settings_sub) = Self::settings_view(store.whole(), focus.clone(), folder_page.tracker(), window, cx);
         subs.push(settings_sub);
         let (trash_page, trash_sub) = Self::trash_page(store.clone(), folder_page.anchors(), window, cx);
         subs.push(trash_sub);
@@ -889,6 +908,8 @@ impl Workspace {
             folder_current: None,
             create,
             account_menu: None,
+            space_menu: None,
+            space_edit: None,
             crumb_menu: None,
             tree_writes: Default::default(),
             window: window.window_handle(),
@@ -913,6 +934,7 @@ impl Workspace {
             assets_page: None,
             email_login: None,
             e2ee_recover: None,
+            shared_edit: None,
             versions: cx.new(|_| crate::history::Versions::default()),
             versions_watched: None,
             synced_note_generation: 0,
@@ -983,6 +1005,11 @@ impl Workspace {
         // the sidebar's folders as they were left (restore.rs); a first launch's are unfolded below
         let tree = !crate::cloud::sync_first() && self.restore_tree(cx);
         if crate::prefs::prefs().start_folder || cfg!(target_family = "wasm") || crate::cloud::sync_first() { self.view = View::Default; return }
+        self.open_as_left(tree, window, cx)
+    }
+
+    /// The pages this workspace's window was left with; `tree`: its sidebar is back already (`restore_tree`).
+    pub(crate) fn open_as_left(&mut self, tree: bool, window: &mut Window, cx: &mut Context<Self>) {
         // the tabs and panes the window had when it closed (tabs.rs)
         if self.restore_tabs(!tree, window, cx) { return }
         // Nothing read yet (a first launch, the guides all at `opened == 0`): the default folder's
@@ -1012,7 +1039,7 @@ impl Workspace {
     /// the window starts on unless one was opened meanwhile. The loading
     /// layer fades out over whatever the note area shows then.
     pub(crate) fn loaded(&mut self, entries: crate::shared_store::Rows, window: &mut Window, cx: &mut Context<Self>) {
-        self.entries.set(entries);
+        self.entries.set(self.store.mine(entries));
         self.sort(cx);
         self.load_page_view(cx);
         self.load_cover = matches!(self.view, View::Default | View::Folder);
@@ -3083,6 +3110,7 @@ impl Workspace {
         let assets_page = self.assets_page.as_ref().map(|l| l.view.clone());
         let email_login = self.email_login.as_ref().map(|l| l.view.clone());
         let e2ee_recover = self.e2ee_recover.as_ref().map(|l| l.view.clone());
+        let shared_edit = self.shared_edit.as_ref().map(|l| l.view.clone());
         let history = self.render_history(window, cx);
         // The mouse's back / forward side buttons (and on a Mac the system's swipe between pages,
         // which GPUI reports as the same buttons): the same 后退 / 前进 as the 前往 menu and ⌘[ / ⌘].
@@ -3106,7 +3134,7 @@ impl Workspace {
             }
         }).absolute().inset_0();
         // a dialog holds the keyboard while open (Esc and ↩ go to it, not to the editor behind)
-        self.dialog_focus.sync(self.export_md.is_some() || self.doc_info.is_some() || self.import_apps.is_some() || self.comments_page.is_some() || self.assets_page.is_some(), window, cx);
+        self.dialog_focus.sync(self.export_md.is_some() || self.doc_info.is_some() || self.import_apps.is_some() || self.comments_page.is_some() || self.assets_page.is_some() || self.space_edit.is_some(), window, cx);
         let confirm = self.render_confirm(window, cx);
         let page_menus = self.render_page_menus(window, cx);
         let toast = crate::design::toast::toaster(window, cx);
@@ -3126,6 +3154,8 @@ impl Workspace {
         let move_dlg = self.move_dlg.as_ref().map(|l| l.view.clone());
         let export_md = self.export_md.as_ref().map(|l| l.view.clone());
         let import_apps = self.import_apps.as_ref().map(|l| l.view.clone());
+        let space_edit = self.space_edit.as_ref().map(|l| l.view.clone());
+        let space_menu = self.render_space_menu(cx);
         // Only the note stands out: a white plane flush with the window's top,
         // right and bottom edges. The sidebar sits sunken on the window
         // surface beside it; a faint shade along the plane's left edge parts
@@ -3263,6 +3293,10 @@ impl Workspace {
             .on_action(cx.listener(|w, _: &OpenFolder, window, cx| w.open_folder_dialog(window, cx)))
             .on_action(cx.listener(|w, _: &ImportFolder, window, cx| w.open_import_folder(window, cx)))
             .on_action(cx.listener(|w, _: &ImportFromApps, window, cx| w.open_import_apps(None, window, cx)))
+            .on_action(cx.listener(|w, _: &crate::shell::SwitchWorkspace, window, cx| w.open_space_menu(window, cx)))
+            .on_action(cx.listener(|w, _: &crate::shell::NewWorkspace, window, cx| if !w.layer_open(window) { w.spaces_act(crate::spaces::Act::New(None), window, cx) }))
+            .on_action(cx.listener(|w, _: &crate::shell::NextWorkspace, window, cx| w.step_space(true, window, cx)))
+            .on_action(cx.listener(|w, _: &crate::shell::PreviousWorkspace, window, cx| w.step_space(false, window, cx)))
             .on_action(cx.listener(|w, _: &crate::focus::ToggleFocus, window, cx| w.toggle_focus(window, cx)))
             .on_action(cx.listener(|w, _: &crate::regions::FocusNextPart, window, cx| w.focus_part(true, window, cx)))
             .on_action(cx.listener(|w, _: &crate::regions::FocusPrevPart, window, cx| w.focus_part(false, window, cx)))
@@ -3434,11 +3468,14 @@ impl Workspace {
             .children(assets_page)
             .children(email_login)
             .children(e2ee_recover)
+            .children(shared_edit)
             .children(page_menus)
             .children(confirm)
             .children(move_dlg)
             .children(export_md)
             .children(import_apps)
+            .children(space_edit)
+            .children(space_menu)
             .children(search)
             .children(resize_overlay)
             .children(notes_drag)

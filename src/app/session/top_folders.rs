@@ -1,7 +1,10 @@
 //! The top-level folders from the library session's side: adding (the open panel, a drop, Open With),
 //! removing, renaming and following them, and answering their rows (`folder_tops::Act`); the
-//! feature draws them (`folder_tops`), `local_folders` picks folders.
-use crate::app::Workspace; use crate::shell::{RowMenu, View};
+//! feature draws them (`folder_tops`), `local_folders` picks folders. The workspaces they are
+//! grouped in too, from the window's side (`crate::spaces` draws them).
+use crate::app::{Workspace, Win}; use crate::shell::{RowMenu, View};
+use crate::quick_note::Frame;
+use crate::spaces::{Act as SpaceAct, Ask, Edit, Menu as SpaceMenu, Pick, Row, SLOT, chip_count};
 use crate::l10n::tr;
 use crate::ui::ToastKind;
 use fdl_core::top_folders::{AddError, RenameError};
@@ -16,6 +19,28 @@ pub(crate) fn library_failed(at: PathBuf, err: &anyhow::Error) -> crate::app::Co
     let denied = err.chain().any(|e| e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied));
     crate::app::Confirm::LibraryFailed { at, why: crate::l10n::diagnostic(&format!("{err:#}")), denied }
 }
+
+/// Folder `key` left Quiet: its sync stops, the cloud's copy as it is.
+pub(crate) fn stop_sync(key: &str, cx: &mut App) {
+    if !crate::platform::web_client() && cx.try_global::<crate::cloud::Cloud>().is_some() && crate::cloud::Cloud::folder(key, cx).is_some_and(|f| f.library.is_some()) { crate::cloud::Cloud::set_folder(key, false, cx) }
+}
+
+/// The main window on workspace `space`, if one is open (not the window being updated).
+fn main_on(space: &str, cx: &mut App) -> Option<Win> {
+    crate::app::workspaces(cx).into_iter().find(|w| w.update(cx, |w, _, _| w.frame == Frame::Main && w.store.space() == space).unwrap_or(false))
+}
+
+/// After the first window at launch: the workspaces that had one of their own at the last 退出, each a
+/// step down and right. shortcut: a window's own size and place aren't kept, add them to `Space` if asked for.
+pub(crate) fn reopen(cx: &mut App) {
+    let store = cx.global::<crate::shared_store::SharedStore>().clone();
+    if !store.with_spaces(|s| s.any_open()) { return }
+    let Ok(open) = store.change_spaces(|s| s.take_open()) else { return };
+    let from = crate::quick_note::main_window_bounds(cx).1;
+    for (i, id) in open.into_iter().enumerate() { crate::open_space_window(id, Some(stepped(from, i + 1)), cx); }
+}
+
+fn stepped(b: Bounds<Pixels>, n: usize) -> Bounds<Pixels> { b + point(px(28.), px(28.)) * n as f32 }
 
 impl Workspace {
     /// 添加文件夹…: pick folders and add them to the sidebar where they are.
@@ -142,10 +167,10 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A folder that is already open: shown there instead.
+    /// A folder that is already open: shown there instead, in this workspace too when it was only in another.
     fn add_failed(&mut self, e: AddError, cx: &mut Context<Self>) {
         match e {
-            AddError::Open(key) => { self.sidebar.update(cx, |s, _| s.folded_tops.remove(&key)); cx.notify(); }
+            AddError::Open(key) => { if self.store.attach_folder(&key) { self.tops_changed(cx); } self.sidebar.update(cx, |s, _| s.folded_tops.remove(&key)); cx.notify(); }
             AddError::TooBroad => self.show_toast_kind(ToastKind::Error, tr("请分别添加文稿、桌面等文件夹", "Add Documents, Desktop and other folders one at a time"), cx),
             AddError::System => self.show_toast_kind(ToastKind::Error, tr("请添加存放笔记的文件夹", "Add the folder your notes are in"), cx),
             AddError::Other(e) => self.show_toast_with(crate::design::Toast::new(ToastKind::Error, tr("添加文件夹失败", "Adding the folder failed")).description(crate::l10n::diagnostic(&e)), cx),
@@ -171,22 +196,25 @@ impl Workspace {
         true
     }
 
-    /// 从侧栏移除: the top-level folder leaves the sidebar; its folder stays as it is.
+    /// 从侧栏移除: the top-level folder leaves the sidebar; its folder stays as it is. One in another
+    /// workspace too leaves this one alone (`SharedStore::remove_folder`).
     pub(crate) fn remove_folder(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let retry = key.to_string();
         if !self.leave_folder(key, cx, move |w, window, cx| w.remove_folder(&retry, window, cx)) { return; }
         let _ = window;
+        // The windows that lose it too save what they show from it first, or it stays: this workspace's
+        // (a page's own window goes on in the folder's other workspace, `left_tops`).
+        let (space, elsewhere) = (self.store.space(), self.store.held_elsewhere(key));
+        for peer in Self::other_workspaces(cx) {
+            if !peer.update(cx, |w, cx| w.store.space() != space || (elsewhere && w.frame != crate::quick_note::Frame::Main) || w.leave_folder(key, cx, |_, _, _| {})) { return }
+        }
         match self.store.remove_folder(key) {
             // Its sync goes with it, the cloud's copy as it is: the link left behind kept the cloud folder off
             // 云端的其他文件夹 (synced here already), and the folder added again went up as a second one (#613).
-            Ok(()) => if !crate::platform::web_client() && cx.try_global::<crate::cloud::Cloud>().is_some() && crate::cloud::Cloud::folder(key, cx).is_some_and(|f| f.library.is_some()) { crate::cloud::Cloud::set_folder(key, false, cx) },
+            Ok(()) => if !elsewhere { stop_sync(key, cx) },
             Err(e) => self.show_toast_kind(ToastKind::Error, &crate::l10n::diagnostic(&e.to_string()), cx),
         }
-        cx.defer(crate::app::settings::top_switched);
-        self.entries.set(self.store.list());
-        self.trash = self.store.list_trash();
-        self.sort(cx);
-        cx.notify();
+        self.tops_changed(cx);
     }
 
     /// 从云端删除 on a phone: only once everything in the folder is up (the cloud's copy is the one
@@ -221,7 +249,7 @@ impl Workspace {
 
     /// The rows again after top-level folders came or went outside this window.
     fn folders_relisted(&mut self, entries: crate::shared_store::Rows, cx: &mut Context<Self>) {
-        self.entries.set(entries);
+        self.entries.set(self.store.mine(entries));
         self.trash = self.store.list_trash();
         self.sort(cx);
         cx.notify();
@@ -281,8 +309,11 @@ impl Workspace {
         cx.defer(crate::app::settings::top_switched);
     }
 
-    fn left_tops(&mut self, cx: &mut Context<Self>) {
-        let gone = |w: &Self, id: &Option<String>| id.as_deref().is_some_and(|id| w.store.top_of(id).is_none_or(|k| w.store.top_path(&k).is_none()));
+    pub(crate) fn left_tops(&mut self, cx: &mut Context<Self>) {
+        // a page's own window goes on in another workspace that holds the page's folder
+        if self.frame != crate::quick_note::Frame::Main && let Some(id) = self.current.as_deref().or(self.folder_current.as_deref())
+            && let Some(k) = self.store.top_of(id).filter(|k| !self.store.holds(k)) && let Some(s) = self.store.space_holding(&k) { self.store.set_space(&s); }
+        let gone = |w: &Self, id: &Option<String>| id.as_deref().is_some_and(|id| w.store.top_of(id).is_none_or(|k| !w.store.holds(&k)));
         if gone(self, &self.current) { self.current = None; self.editor = None; self.editor_sub = None; self.unsaved = false; self.save_task = None; if self.view == View::Doc { self.view = View::Default; } }
         if gone(self, &self.folder_current) { self.folder_current = None; if self.view == View::Folder { self.view = View::Default; } }
         self.entries.set(self.store.listed_rows());
@@ -345,6 +376,7 @@ impl Workspace {
             copy: if missing { vec![] } else { crate::copy_path::items(&m.id, false, self.closes_row_menu(cx)) },
             lock: crate::lock_ui::lock_row("rr-lock", &m.id, &self.store, self.window),
             cloud,
+            spaces: self.store.keeps_spaces(), elsewhere: self.store.held_elsewhere(key),
             rule: !missing && cx.try_global::<crate::cloud::Cloud>().is_some(),
             held: crate::cloud::sync_first() && cx.try_global::<crate::cloud::Cloud>().is_some_and(|_| crate::cloud::Cloud::folder(key, cx).is_some()),
             pos: m.pos, corner: m.corner,
@@ -412,6 +444,11 @@ impl Workspace {
             Act::Rename(id) => { close(self); self.start_rename(&id, window, cx); }
             Act::Reveal(path) => { close(self); cx.reveal_path(&path); cx.notify(); }
             Act::Zip(dir) => { close(self); cx.notify(); crate::folder_zip::export(&self.store, dir, window, cx) }
+            Act::Spaces(k) => {
+                if let Some(m) = self.row_menu.take() { self.space_menu = Some(crate::spaces::Menu { folder: Some(k), pos: m.pos, corner: m.corner }); }
+                cx.notify();
+            }
+            Act::Remove(k, _) if self.store.held_elsewhere(&k) => { close(self); self.remove_folder(&k, window, cx) }
             Act::Remove(k, name) => {
                 close(self);
                 self.confirm = Some(crate::app::Confirm::RemoveFolder(k, name));
@@ -435,6 +472,244 @@ impl Workspace {
         self.store.top_folders().into_iter().find(|r| r.0 == key).map(|r| r.1).unwrap_or_default()
     }
 
+
+    // Workspaces: going to another in place or in a window of its own, making, changing and deleting
+    // them, and showing a page in the one its folder is in.
+
+    fn space_rows(&self) -> Vec<Row> { let here = self.store.space(); self.store.spaces().iter().map(|s| Row::of(s, &here)).collect() }
+
+    /// The workspace this window shows.
+    pub(crate) fn space_row(&self) -> Row { let s = self.store.session(); Row::of(&s, &s.id) }
+
+    pub(crate) fn spaces_to(&self, cx: &Context<Self>) -> crate::spaces::OnAct {
+        let ws = cx.entity().downgrade();
+        Rc::new(move |a, window, cx| { let _ = ws.update(cx, |w, cx| w.spaces_act(a, window, cx)); })
+    }
+
+    pub(crate) fn render_space_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let m = self.space_menu.as_ref()?;
+        let mut rows = self.space_rows();
+        if let Some(f) = &m.folder {
+            let spaces = self.store.spaces();
+            let lone = spaces.len() == 1;
+            for (r, s) in rows.iter_mut().zip(&spaces) { r.holds = lone || s.folders.contains(f); }
+            let n = rows.iter().filter(|r| r.holds).count();
+            for r in &mut rows { r.only = r.holds && n == 1; }
+        }
+        Some(crate::spaces::menu(m, &rows, &self.spaces_to(cx)))
+    }
+
+    /// 切换工作区: the menu under the sidebar's row, or by the window's corner with the sidebar shut.
+    pub(crate) fn open_space_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.space_menu.take().is_some() || !self.store.keeps_spaces() || self.layer_open(window) { return cx.notify() }
+        crate::design::menu::set_viewport(window);
+        let row = self.more_bounds.borrow().get(SLOT).copied().filter(|_| self.sidebar_open && !self.sidebar_auto_hidden && !self.focus_mode.on());
+        let (pos, corner) = crate::design::hang(row.unwrap_or(Bounds::new(point(px(14.), px(44.)), size(px(0.), px(0.)))), crate::design::Align::Start, None);
+        self.space_menu = Some(SpaceMenu { folder: None, pos, corner });
+        cx.notify();
+    }
+
+    /// 上一个 / 下一个工作区, round.
+    pub(crate) fn step_space(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.layer_open(window) { return }
+        let (all, here) = (self.store.spaces(), self.store.space());
+        let Some(i) = all.iter().position(|s| s.id == here) else { return };
+        let to = all[(i + if on { 1 } else { all.len() - 1 }) % all.len()].id.clone();
+        self.switch_space(&to, window, cx);
+    }
+
+    pub(crate) fn spaces_act(&mut self, a: SpaceAct, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        match a {
+            SpaceAct::Toggle => self.open_space_menu(window, cx),
+            SpaceAct::Close => self.space_menu = None,
+            SpaceAct::Go(id) => { self.space_menu = None; self.switch_space(&id, window, cx) }
+            SpaceAct::Window(id) => { self.space_menu = None; self.show_space_window(id, window, cx) }
+            SpaceAct::New(folder) => self.edit_space(None, folder, window, cx),
+            SpaceAct::Edit => { let at = self.space_row(); self.edit_space(Some(at), None, window, cx) }
+            // out of the one shown here: what is open from it is saved and closed first
+            SpaceAct::Hold { space, folder } if space == self.store.space() && self.store.holds(&folder) => self.remove_folder(&folder, window, cx),
+            SpaceAct::Hold { space, folder } => {
+                let r = self.store.change_spaces(|s| if !s.attach(&space, &folder) { s.detach(&space, &folder); });
+                self.spaces_said(r, cx);
+                self.tops_changed(cx);
+            }
+        }
+    }
+
+    fn spaces_said<R>(&mut self, r: anyhow::Result<R>, cx: &mut Context<Self>) -> Option<R> {
+        r.map_err(|e| self.show_toast_kind(crate::ui::ToastKind::Error, &crate::l10n::diagnostic(&format!("{e:#}")), cx)).ok()
+    }
+
+    /// The dialog: a new one (`folder` picked), or `of` changed.
+    fn edit_space(&mut self, of: Option<Row>, folder: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.space_menu = None;
+        if !self.store.keeps_spaces() || self.still_loading(cx) { return }
+        let spaces = self.store.spaces();
+        let folders = (of.is_none() || spaces.len() > 1).then(|| self.store.whole().top_folders().into_iter().map(|(key, name, ..)| {
+            let on = match &of { Some(_) => self.store.holds(&key), None => folder.as_ref() == Some(&key) };
+            Pick { only: of.is_some() && on && !self.store.held_elsewhere(&key), key, name, on }
+        }).collect());
+        let color = of.as_ref().map_or_else(|| spaces.len() % chip_count(), |r| r.color);
+        let keys = self.dialog_focus.handle.clone();
+        let removable = of.is_some() && spaces.len() > 1;
+        let view = cx.new(|cx| Edit::new(of, color, folders, removable, keys, window, cx));
+        self.space_edit = Some(self.layer_on(view, |w| &mut w.space_edit, Self::space_ask, window, cx));
+        cx.notify();
+    }
+
+    /// A workspace shared on a server of one's own (cloud-teams.md) as one here by its name, made the first
+    /// time: its folders on this computer join it, the others come down into it.
+    pub(crate) fn open_shared(&mut self, name: String, here: Vec<String>, missing: Vec<(String, String)>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.still_loading(cx) { return }
+        if self.store.keeps_spaces() {
+            let again = (name.clone(), here.clone(), missing.clone());
+            if !self.save_before(cx, move |w, window, cx| w.open_shared(again.0, again.1, again.2, window, cx)) { return }
+            let (spaces, open) = (self.store.spaces(), self.store.open_keys());
+            let r = self.store.change_spaces(|s| match spaces.iter().find(|x| x.name == name) {
+                Some(x) => { for k in &here { s.attach(&x.id, k); } x.id.clone() }
+                None => s.add(&name, Some((spaces.len() % chip_count()) as u8), here.clone(), &open),
+            });
+            let Some(id) = self.spaces_said(r, cx) else { return };
+            self.tops_changed(cx);
+            self.switch_space(&id, window, cx);
+        }
+        for (lib, name) in missing { let into = crate::cloud::default_place(&name, cx); crate::cloud::Cloud::download(&lib, into, cx) }
+    }
+
+    /// What the dialog asks.
+    fn space_ask(&mut self, a: &Ask, window: &mut Window, cx: &mut Context<Self>) {
+        match a {
+            Ask::Close => {}
+            Ask::Delete(id) => {
+                let open = self.store.open_keys();
+                let n = self.store.with_spaces(|s| s.only_in(id, &open).len());
+                self.confirm = Some(crate::app::Confirm::DeleteWorkspace(id.clone(), self.space_row().name, n));
+            }
+            Ask::Save { id: None, name, color, folders } => {
+                let open = self.store.open_keys();
+                let r = self.store.change_spaces(|s| s.add(name, Some(*color), folders.clone(), &open));
+                if let Some(id) = self.spaces_said(r, cx) { self.switch_space(&id, window, cx) }
+            }
+            Ask::Save { id: Some(id), name, color, folders } => {
+                let r = self.store.change_spaces(|s| { s.rename(id, name, Some(*color)); if s.all().len() > 1 { for k in folders { s.attach(id, k); } } });
+                self.spaces_said(r, cx);
+                if self.store.spaces().len() > 1 {
+                    for (key, ..) in self.store.top_folders().into_iter().filter(|t| !folders.contains(&t.0)) { self.remove_folder(&key, window, cx); }
+                    self.tops_changed(cx);
+                }
+                // the other windows' menus and rows by the new name
+                for peer in Self::other_workspaces(cx) { peer.update(cx, |_, cx| cx.notify()); }
+            }
+        }
+        cx.notify();
+    }
+
+    /// 删除工作区, the one shown here: this window goes to another first; the folders no other holds leave Quiet, their files as they are.
+    pub(crate) fn delete_space(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let again = id.to_string();
+        if !self.save_before(cx, move |w, window, cx| w.delete_space(&again, window, cx)) { return }
+        // One no window shows yet, else the first.
+        let others: Vec<String> = self.store.spaces().into_iter().map(|s| s.id).filter(|s| s != id).collect();
+        let Some(to) = others.iter().find(|s| main_on(s, cx).is_none()).or(others.first()).cloned() else { return };
+        // A page's own window on it saves what it shows; one that can't keeps the workspace.
+        for peer in Self::other_workspaces(cx) { if !peer.update(cx, |w, cx| w.store.space() != id || w.save_before(cx, |_, _, _| {})) { return } }
+        self.leave_space(window, cx);
+        let open = self.store.open_keys();
+        let r = self.store.change_spaces(|s| s.remove(id, &open));
+        let Some(gone) = self.spaces_said(r, cx) else { return self.show_space(None, window, cx) };
+        for key in &gone {
+            if let Err(e) = self.store.whole().remove_folder(key) { self.show_toast_kind(crate::ui::ToastKind::Error, &crate::l10n::diagnostic(&e.to_string()), cx); }
+            if self.store.top_path(key).is_none() { stop_sync(key, cx) }
+        }
+        for peer in Self::other_workspaces(cx) { peer.update(cx, |w, cx| { if w.store.space() == id { w.store.set_space(&to); } w.left_tops(cx) }); }
+        // every other one has its window: this one is not needed
+        if let Some(w) = main_on(&to, cx) {
+            let _ = w.update(cx, |_, window, cx| crate::local_files::bring_forward(window, cx));
+            self.tabs.window_closed = true;
+            return window.remove_window()
+        }
+        self.show_space(Some(&to), window, cx);
+    }
+
+    /// Workspace `id` in this window: what it shows is saved and written down with the one it leaves,
+    /// then the other comes back as it was left. Open in another main window, that one comes forward;
+    /// a page's own window opens one.
+    pub(crate) fn switch_space(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.store.space() == id || self.still_loading(cx) { return }
+        if self.frame != Frame::Main || main_on(id, cx).is_some() { return self.show_space_window(id.into(), window, cx) }
+        let to = id.to_string();
+        if !self.save_before(cx, move |w, window, cx| w.switch_space(&to, window, cx)) { return }
+        self.save_tabs();
+        self.save_place(cx);
+        self.leave_space(window, cx);
+        self.show_space(Some(id), window, cx);
+    }
+
+    /// Every page and menu here goes, saved before (`save_before`).
+    fn leave_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settle_tree_writes(cx);
+        self.close_menus();
+        (self.space_menu, self.crumb_menu, self.account_menu, self.rename, self.confirm) = (None, None, None, None, None);
+        self.shut_create_menu(cx);
+        if self.search_open { self.close_search(window, cx); }
+        self.batch.update(cx, |b, _| b.ids = None);
+        let mut shown = self.tabs.close();
+        shown.extend(self.current.clone());
+        let blank = Box::new(crate::tabs::TabState::new(None, cx));
+        drop(self.install(blank, cx));
+        self.tabs = Default::default();
+        for id in shown { if self.document_peers(&id, window, cx).is_empty() { self.store.forget_loaded(&id); } }
+        (self.view, self.place_seen, self.notes.folder) = (View::Default, None, None);
+        self.file_history = Default::default();
+    }
+
+    /// Workspace `to` (none: the one it is on) in this window, as its window was left.
+    fn show_space(&mut self, to: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = to { self.store.set_space(id); self.store.space_in_front(); }
+        self.entries.set(self.store.listed_rows());
+        self.trash = vec![];
+        self.sort(cx);
+        self.sidebar.update(cx, |s, _| { s.expanded.clear(); s.folded_tops.clear(); (s.folded, s.cursor) = (Default::default(), None); });
+        let tree = self.restore_tree(cx);
+        // a new one's folders start unfolded
+        if !tree { let tops: Vec<String> = self.store.top_folders().iter().map(|t| crate::shared_store::top_row(&t.0)).collect(); self.sidebar.update(cx, |s, _| s.expanded.extend(tops)); }
+        self.open_as_left(tree, window, cx);
+        self.focus_page(window, cx);
+        cx.defer(crate::app::settings::top_switched);
+        cx.notify();
+    }
+
+    /// Workspace `id` in a window of its own: the one it has, else a new one a step down and right of this.
+    fn show_space_window(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.frame == Frame::Main && self.store.space() == id { return }
+        let at = stepped(window.bounds(), 1);
+        cx.defer(move |cx| match main_on(&id, cx) {
+            Some(w) => { let _ = w.update(cx, |_, window, cx| crate::local_files::bring_forward(window, cx)); }
+            None => crate::open_space_window(id, Some(at), cx),
+        });
+    }
+
+    /// Something in top-level folder `key` is asked for here: when only another workspace holds it, `f`
+    /// runs in the main window showing that one (this window goes to it when none does) and true comes
+    /// back. A page's own window looks through that workspace from then on.
+    pub(crate) fn in_its_space(&mut self, key: Option<String>, window: &mut Window, cx: &mut Context<Self>, f: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> bool {
+        let Some(space) = key.filter(|k| !self.store.holds(k)).and_then(|k| self.store.space_holding(&k)).filter(|s| *s != self.store.space()) else { return false };
+        if self.frame != Frame::Main {
+            self.store.set_space(&space);
+            self.entries.set(self.store.listed_rows());
+            self.sort(cx);
+            return false
+        }
+        if let Some(w) = main_on(&space, cx) {
+            cx.defer(move |cx| { let _ = w.update(cx, |w, window, cx| { crate::local_files::bring_forward(window, cx); f(w, window, cx) }); });
+            return true
+        }
+        self.switch_space(&space, window, cx);
+        // (not there when the page here couldn't be saved: its dialog asks first)
+        if self.store.space() == space { f(self, window, cx) }
+        true
+    }
 }
 
 /// The sidebar follows `folders.json`: a top-level folder another program (`quiet folders

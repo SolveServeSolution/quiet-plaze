@@ -10,6 +10,7 @@ use fdl_core::remote::cloud::api;
 use fdl_core::remote::cloud::conflict::{self, Conflict, Pick};
 use fdl_core::remote::cloud::local::{self, Home, Link};
 use fdl_core::remote::cloud::status::*;
+use fdl_core::remote::cloud::signin;
 use fdl_core::remote::{Error, SyncRemote};
 use gpui::{App, AppContext as _, BorrowAppContext as _, Global, Task};
 use std::path::{Path, PathBuf};
@@ -103,7 +104,7 @@ pub fn init(cx: &mut App) {
 fn apply(e: Event, cx: &mut App) {
     let Some(rt) = the(cx) else { return };
     match e {
-        Event::Boot(token, device, cloudflare) => { rt.token = token; rt.cloudflare = cloudflare; rt.device = Some(device); if rt.token.is_some() { rt.recall_seen() } rt.reconcile(); rt.refresh_account(true) }
+        Event::Boot(token, device, cloudflare) => { rt.token = token; rt.cloudflare = cloudflare; rt.device = Some(device); if rt.token.is_some() { rt.recall_seen() } else { rt.ask_server() } rt.reconcile(); rt.refresh_account(true) }
         Event::Folder(key, s) => {
             // A sync that ended after its folder stopped syncing (or a download's stand-in) says nothing worth showing, a problem aside.
             if rt.home.load().link(&key).is_none() && !matches!(s, SyncState::Attention(_)) { rt.states.remove(&key); return }
@@ -122,6 +123,7 @@ fn apply(e: Event, cx: &mut App) {
         Event::Expired => {
             let _ = rt.home.update(|c| c.expired = true);
             rt.stop_all();
+            rt.ask_server();
         }
         Event::Account { token, usage, sign_ins, libraries, sessions, deleted, export } => rt.took_account(token.as_deref(), usage, sign_ins, libraries, sessions, deleted, export),
         Event::Space(s) => {
@@ -194,6 +196,10 @@ fn apply(e: Event, cx: &mut App) {
         }
         Event::Flush(ack) => { flush_windows(true, cx); let _ = ack.send(()); }
         Event::Server(info) => { rt.server = Some(info); rt.remember_seen() }
+        Event::Page(url) => if crate::devtools::scripted() { eprintln!("devtools: open {url}") } else { cx.open_url(&url) },
+        Event::Workspaces(token, w) => if rt.token.as_deref() == Some(token.as_str()) { rt.workspaces = w },
+        // Whether an address takes Google sign-ins, found once it was left, changes nothing.
+        Event::Setup(Some(Setup::Address { base, google: true, .. })) => if let Some(Setup::Address { base: b, google, .. }) = &mut rt.setup && *b == base { *google = true },
         // The country found once the token page was left (or the deploy begun) changes nothing.
         Event::Setup(Some(Setup::Token { china, .. })) => if let Some(Setup::Token { china: c, .. }) = &mut rt.setup { *c = china },
         Event::Setup(s) => rt.setup = s,
@@ -271,6 +277,7 @@ pub fn rebuild(cx: &mut App) {
     let signed_in = matches!(account, AccountState::SignedIn { .. } | AccountState::Expired { .. });
     // the switch off (signed in): every folder here as if it didn't sync, nothing from the cloud offered
     let off = signed_in && rt.off;
+    let member = signed_in && rt.home.self_hosted() && c.user.as_ref().is_some_and(|u| u.id != api::OWNER);
     let folders = tops.iter().map(|(key, name, path, _)| {
         let link = c.link(key).filter(|_| !off);
         let linking = link.is_none() && rt.linking.contains(key);
@@ -284,6 +291,7 @@ pub fn rebuild(cx: &mut App) {
             None => rt.states.get(key).filter(|s| matches!(s, SyncState::Attention(_))).cloned().unwrap_or_default(),
             Some(_) if c.expired => SyncState::Attention(Reason::SignIn),
             Some(_) if rt.is_paused(key) => match rt.states.get(key) { Some(s @ SyncState::Paused { .. }) => s.clone(), _ => SyncState::Paused { done: 0, total: 0 } },
+            Some(_) if member && matches!(rt.states.get(key), Some(SyncState::Attention(Reason::LibraryGone))) => SyncState::Attention(Reason::NotShared),
             Some(_) => rt.states.get(key).cloned().unwrap_or(SyncState::Syncing { phase: Phase::Checking, done: 0, total: 0, bytes: None }),
         };
         FolderSync { key: key.clone(), name: name.clone(), library: link.map(|l| l.library.clone()).or(joining).or_else(|| linking.then(String::new)), state, conflicts: conflicts.get(key).map_or(0, Vec::len) }
@@ -305,7 +313,7 @@ pub fn rebuild(cx: &mut App) {
     let e2ee = if signed_in { rt.e2ee.status() } else { Default::default() };
     // servers connected before and not now, offered back (not while connected and signed in to one)
     let known: Vec<String> = if server.is_some() && signed_in { vec![] } else { rt.known.iter().filter(|b| server.as_ref().is_none_or(|s| &s.base != *b)).cloned().collect() };
-    let mut status = CloudStatus { pending, account, usage: if signed_in { rt.usage } else { None }, folders, elsewhere, paired, devices, sign_in_error, deleted, export, sign_ins, adding, server, setup: rt.setup.clone(), space, e2ee, known, sync_off: false };
+    let mut status = CloudStatus { pending, account, usage: if signed_in && !member { rt.usage } else { None }, folders, elsewhere, paired, devices, sign_in_error, deleted, export, sign_ins, adding, server, setup: rt.setup.clone(), space, e2ee, known, sync_off: false, member, workspaces: if signed_in { rt.workspaces.clone() } else { vec![] } };
     // Signed out, the switch is off unless turned on to sign in, a server is being set up, or folders are still
     // linked (a server of one's own whose connection went: nobody finds their sync stopped without a word).
     status.sync_off = match status.account {
@@ -492,7 +500,7 @@ pub fn sign_out(everywhere: bool, cx: &mut App) {
     rt.usage = None;
     rt.sign_ins.clear();
     if let Some((_, c)) = rt.adding.take() { c.store(true, Ordering::SeqCst) }
-    rt.sessions.clear(); rt.deleted.clear(); rt.export = None;
+    rt.sessions.clear(); rt.deleted.clear(); rt.workspaces.clear(); rt.export = None;
     rt.e2ee.reset();
     rt.forget_seen();
     // signed out, the switch is off; the next sign-in turns it on again
@@ -1099,8 +1107,7 @@ pub fn connect(text: &str, cx: &mut App) {
     let Some(c) = fdl_core::app_url::Connection::parse(text) else {
         // the server's address alone: what's missing and where to get it, not 「这不是链接」
         if let Some(base) = fdl_core::remote::cloud::local::address_only(text) {
-            let cloudflare = !super::sync_first() && Home::for_base(&base).cloudflare_token().is_some();
-            return setup(Some(Setup::Address { base, cloudflare }), cx);
+            return address(base, cx);
         }
         let message = if super::sync_first() { crate::l10n::tr("剪贴板里没有服务器的连接链接。在已经连上的电脑上打开「设置 › 同步」，点「添加设备」，用相机扫它显示的二维码；或者在那里点「复制链接」，再回来点「使用自己的服务器」。", "There’s no server connection link on the clipboard. On a computer that’s connected, open Settings › Sync, choose Add Device and scan its QR code with the Camera; or choose Copy Link there, then come back and tap Use Your Own Server.") } else { super::ui::own::not_a_link() };
         return setup(Some(Setup::Failed { message: message.into() }), cx);
@@ -1114,6 +1121,73 @@ pub fn connect(text: &str, cx: &mut App) {
         let _ = tx.send(match r { Ok(()) => Event::Connected(c.base.clone(), None), Err(e) => setup_failed(connect_error(&e, &c.base)) });
     });
     changed(cx)
+}
+
+/// A server's address with no key: what to do next, and, once the server has said so, signing in to it with Google.
+fn address(base: String, cx: &mut App) {
+    let cloudflare = !super::sync_first() && Home::for_base(&base).cloudflare_token().is_some();
+    if !super::sync_first() && let Some(rt) = the(cx) {
+        let (http, tx, base) = (rt.http_to(&base), rt.events.clone(), base.clone());
+        runtime::background("cloud-address", move || if Home::for_base(&base).api(http, local::platform()).status().ok().and_then(|s| s.server?.google).is_some() { let _ = tx.send(Event::Setup(Some(Setup::Address { base, cloudflare, google: true }))); });
+    }
+    setup(Some(Setup::Address { base, cloudflare, google: false }), cx)
+}
+
+/// Signs in to the company's server at `base` with Google (docs/design/cloud-teams.md): Google's page in the
+/// browser for the server's own client, the code traded by the server; then this computer syncs with it.
+pub fn google_here(base: &str, cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    if let Some(c) = rt.signing_in.take() { c.store(true, Ordering::SeqCst) }
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (http, tx, base) = (rt.http_to(base), rt.events.clone(), base.to_string());
+    (rt.signing_in, rt.setup) = (Some(cancel.clone()), None);
+    runtime::background("cloud-google-here", move || {
+        let home = Home::for_base(&base);
+        let r = (|| {
+            let g = home.api(http.clone(), local::platform()).status()?.server.and_then(|s| s.google).ok_or_else(|| Error::Other("this server has no Google sign-in".into()))?;
+            let pending = signin::begin_with(&g.client_id)?;
+            let _ = tx.send(Event::Page(pending.url.clone()));
+            let code = pending.wait_code(&format!("{base}/signed-in"), &|| cancel.load(Ordering::SeqCst))?;
+            local::sign_in_code(&home, http, &code.google, &|| Err(Error::Other("the server didn't take Google's code".into())), local::platform())?;
+            local::select(&home.data, Some(&base))
+        })();
+        if cancel.load(Ordering::SeqCst) { return }
+        match r {
+            Ok(()) => { let _ = tx.send(Event::Connected(base, None)); }
+            Err(e) => {
+                let _ = tx.send(Event::SignedIn(Err("cancelled".into())));
+                if !matches!(&e, Error::Other(m) if m == "cancelled") { let _ = tx.send(match e { Error::Auth(m) => setup_failed(m), e => setup_failed(connect_error(&e, &base)) }); }
+            }
+        }
+    });
+    changed(cx)
+}
+
+/// The owner's: shared workspace `id` (None: a new one) made what `c` says; an error in words for its dialog.
+pub fn share(id: Option<String>, c: api::ChangeWorkspace, cx: &mut App) -> Task<Result<(), String>> {
+    let Some((rt, token)) = the(cx).and_then(|rt| { let t = rt.token.clone()?; Some((rt, t)) }) else { return Task::ready(Err("signed out".into())) };
+    let (home, http, tx) = (rt.home.clone(), rt.http.clone(), rt.events.clone());
+    cx.background_spawn(async move {
+        let mut api = home.api(http, local::platform());
+        api.token = Some(token.clone());
+        api.share(id.as_deref(), &c).map_err(|e| { runtime::log(&format!("cloud: share: {e}")); super::ui::error_text(&e) })?;
+        shared_again(&home, &api, token, &tx);
+        Ok(())
+    })
+}
+
+/// 停止共享 workspace `id`: its folders stay the owner's.
+pub fn unshare(id: &str, cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    let Some(token) = rt.token.clone() else { return };
+    let (id, home, tx, t) = (id.to_string(), rt.home.clone(), rt.events.clone(), token.clone());
+    runtime::account_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-unshare", move |api| { api.unshare(&id)?; shared_again(&home, api, t, &tx); Ok(None) });
+}
+
+/// The workspaces as they are now, and which folders are shared from here on.
+fn shared_again(home: &Home, api: &local::Api, token: String, tx: &std::sync::mpsc::Sender<Event>) {
+    if let Ok(libs) = api.libraries() { home.note_shared(&libs) }
+    if let Ok(w) = api.workspaces() { let _ = tx.send(Event::Workspaces(token, w)); }
 }
 
 fn connect_error(e: &Error, base: &str) -> String {
@@ -1239,8 +1313,7 @@ pub fn use_server(base: Option<&str>, cx: &mut App) {
 pub fn reconnect(base: &str, cx: &mut App) {
     let home = Home::for_base(base);
     if home.token().is_some() { return use_server(Some(base), cx) }
-    let cloudflare = !super::sync_first() && home.cloudflare_token().is_some();
-    setup(Some(Setup::Address { base: base.to_string(), cloudflare }), cx)
+    address(base.to_string(), cx)
 }
 
 /// 自己的服务器 picked: back to the one connected before, else connecting to or deploying one.

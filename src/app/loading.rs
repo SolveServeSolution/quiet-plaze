@@ -24,7 +24,7 @@ pub fn begin(store: &mut crate::shared_store::SharedStore, cx: &mut App) -> Opti
         crate::app::session::share_with_all(cx, rows.clone());
         return Some(rows)
     }
-    let keys = store.top_folders().into_iter().map(|(k, ..)| k).collect();
+    let keys = store.open_keys();
     start(store, keys, false, cx)
 }
 

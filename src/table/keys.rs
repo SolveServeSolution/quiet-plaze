@@ -23,6 +23,8 @@ pub(crate) fn key_down(v: &mut TableView, ev: &KeyDownEvent, window: &mut Window
         if matches!(key, "up" | "down" | "left" | "right" | "tab" | "enter" | "space" | "backspace" | "delete" | "f2" | "home" | "end" | "pageup" | "pagedown") { cx.stop_propagation(); }
         return;
     }
+    // a 看板 or 时间线 has no cell for the rest to act on
+    if !v.gridded(cx) && !(cmd && matches!(key, "z" | "y") || key == "escape") { return; }
     if header_key(v, key, m.shift, window, cx) { cx.stop_propagation(); return; }
     let mut used = true;
     match key {

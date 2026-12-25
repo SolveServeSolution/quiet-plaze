@@ -5,7 +5,7 @@ use super::model::*;
 use crate::time::days_from_civil;
 use std::cmp::Ordering;
 
-const DAY: i64 = 86_400_000;
+pub const DAY: i64 = 86_400_000;
 
 /// `(y, m, d, h, min)` of wall-clock milliseconds (no zone: `time::civil` would add the local offset).
 pub fn date_parts(ms: i64) -> (i64, u32, u32, u32, u32) {

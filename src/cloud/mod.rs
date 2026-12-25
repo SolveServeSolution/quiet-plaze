@@ -120,6 +120,11 @@ pub enum Ask {
     SignInEmail { link: bool },
     /// 输入恢复码, its dialog.
     RecoverWords,
+    /// The dialog of shared workspace `id`, or a new one's.
+    Share(Option<String>),
+    /// A shared workspace as one here by its name: `here`, its folders on this device (keys); `missing`, the
+    /// others to bring down (library id, name).
+    OpenShared { name: String, here: Vec<String>, missing: Vec<(String, String)> },
     /// A confirm over the window.
     Confirm(Confirm),
     /// 设置 › 同步 (`open`: brought in front, else as it is) on page `sub`, at its top; 云端空间 counts its
@@ -154,6 +159,8 @@ pub enum Confirm {
     RemoveHere(String, String),
     /// 更换密钥 of one's own server.
     RotateKey,
+    /// 停止共享 workspace `id` named `name`.
+    Unshare(String, String),
     /// 清空回收站 of folder `key` named `name`.
     EmptyTrashOf(String, String),
 }
@@ -493,8 +500,29 @@ impl Cloud {
     /// 重新连接 a server of one's own connected before: back to it when its session is still here, else
     /// what's needed to connect (its key: 添加设备 elsewhere, or 用 Cloudflare 找回).
     pub fn reconnect(base: &str, cx: &mut App) {
-        if cx.global::<Cloud>().fake { let base = base.to_string(); Self::set(cx, |s| s.setup = Some(Setup::Address { base: base.clone(), cloudflare: false })); return }
+        if cx.global::<Cloud>().fake { let base = base.to_string(); Self::set(cx, |s| s.setup = Some(Setup::Address { base: base.clone(), cloudflare: false, google: false })); return }
         real!(cx, backend::reconnect(base, cx));
+    }
+    /// Signs in to the company's server at `base` with Google (cloud-teams.md); the desktop's.
+    pub fn google_here(base: &str, cx: &mut App) {
+        #[cfg(not(target_family = "wasm"))]
+        real!(cx, backend::google_here(base, cx));
+        #[cfg(target_family = "wasm")]
+        let _ = (base, cx);
+    }
+    /// The server's owner's: shared workspace `id` (None: a new one) made what `c` says. Err: words to show.
+    pub fn share(id: Option<String>, c: fdl_core::remote::cloud::api::ChangeWorkspace, cx: &mut App) -> Task<Result<(), String>> {
+        #[cfg(not(target_family = "wasm"))]
+        if !cx.global::<Cloud>().fake && !cx.global::<Cloud>().off { return backend::share(id, c, cx) }
+        let _ = (id, c, cx);
+        Task::ready(Ok(()))
+    }
+    /// 停止共享: its members lose it at once, the folders stay the owner's.
+    pub fn unshare(id: &str, cx: &mut App) {
+        #[cfg(not(target_family = "wasm"))]
+        real!(cx, backend::unshare(id, cx));
+        #[cfg(target_family = "wasm")]
+        let _ = (id, cx);
     }
     /// Shows connecting to or deploying a server of one's own (Settings › Sync › 自己的服务器); one connected before is gone back to.
     pub fn use_own(cx: &mut App) {
