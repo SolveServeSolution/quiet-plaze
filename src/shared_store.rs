@@ -65,6 +65,10 @@ const TOP_ROW: &str = "top:";
 pub fn top_row(key: &str) -> String { format!("{TOP_ROW}{key}") }
 /// The top-level folder whose row `id` is.
 pub fn top_of_row(id: &str) -> Option<&str> { id.strip_prefix(TOP_ROW) }
+/// Whether row `id` is a 合集: a top-level folder on a server's own site (docs/design/cloud-teams.md).
+pub fn is_collection(id: &str) -> bool { crate::platform::own_site() && top_of_row(id).is_some() }
+pub fn folder_glyph(id: &str) -> &'static str { if is_collection(id) { "collection" } else { "folder" } }
+pub fn nothing_in(folder: &str) -> &'static str { if is_collection(folder) { crate::l10n::tr("这个合集还是空的", "This collection is empty") } else { crate::l10n::tr("这个文件夹还是空的", "This folder is empty") } }
 
 /// `SharedStore::top_hint` for the folder at `path` among `tops` (each one's name and path).
 fn top_hint(tops: &[(String, PathBuf)], path: &Path) -> Option<String> {

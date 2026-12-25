@@ -46,7 +46,7 @@ pub fn address_card(base: &str, cloudflare: bool, google: bool, on: &OnAct, conn
     if google || site {
         return Card::new("sync-own-address").w_full()
             .child(section().pt(px(16.)).child(title(crate::localized_format!("登录 {}", "Sign in to {}", host(base))))
-                .when(google, |d| d.child(muted(tr("用公司的 Google 账号登录这台服务器。登录后能看到和你共享的工作区。", "Sign in to this server with your company Google account. You’ll see the workspaces shared with you.")))
+                .when(google, |d| d.child(muted(tr("用公司的 Google 账号登录这台服务器。", "Sign in to this server with your company Google account.")))
                 .child(div().flex().items_center().gap(px(8.))
                     .child(div().relative().child(Button::primary("sync-own-google").sized(ButtonSize::Sm).label(tr("用 Google 登录", "Sign in with Google")).disabled(busy).on_click(send(on, Act::GoogleHere(base.to_string())))).children(crate::devtools::anchor_probe("sync-own-google")))
                     .when(cancel && !site, |d| d.child(Button::ghost("sync-own-address-cancel").sized(ButtonSize::Sm).label(tr("取消", "Cancel")).on_click(send(on, Act::DismissSetup)))))))
@@ -88,7 +88,7 @@ pub fn site_page(google: Option<bool>, s: &CloudStatus, mark: Option<ImageSource
         None => col.child(div().flex().items_center().gap(px(8.)).child(Spinner::new(14.).id("site-sign-in-spin")).child(muted(tr("正在连接…", "Connecting…")))),
         Some(google) => col
             .when(google, |d| d
-                .child(muted(tr("用公司的 Google 账号登录这台服务器。登录后能看到和你共享的工作区。", "Sign in to this server with your company Google account. You’ll see the workspaces shared with you.")).text_center())
+                .child(muted(tr("用公司的 Google 账号登录这台服务器。", "Sign in to this server with your company Google account.")).text_center())
                 .child(Button::outline("site-sign-in-google").sized(ButtonSize::Lg).w_full().mt(px(8.)).child(img("branding/google-g.svg").size(px(16.)).flex_none()).label(tr("用 Google 登录", "Sign in with Google")).disabled(busy).on_click(send(on, Act::GoogleHere(String::new())))))
             .children(failed.map(|m| muted(m).text_center().text_color(color::destructive())))
             .when(google && !open, |d| d.child(Button::link("site-sign-in-key").sized(ButtonSize::Sm).label(tr("用服务器的钥匙登录", "Sign in with the server’s key")).on_click(send(on, Act::ShowConnect))))
@@ -355,7 +355,8 @@ pub fn server_card(s: &CloudStatus, srv: &OwnServer, on: &OnAct) -> Card {
     let docker = info.is_some_and(|i| i.version == "docker");
     let storage = info.map(|i| if i.storage == "r2" { "R2" } else { "Durable Objects" });
     let region = info.map(|i| region_name(&i.region));
-    let desc = if s.member { match &s.account { AccountState::SignedIn { email, .. } => email.clone(), _ => String::new() } } else if docker { "Docker".into() } else { [info.map(|i| crate::localized_format!("版本 {}", "Version {}", i.version)), storage.map(String::from), region].into_iter().flatten().collect::<Vec<_>>().join(" · ") };
+    let who = match &s.account { AccountState::SignedIn { email, .. } if *email != host(&srv.base) => email.clone(), _ => String::new() };
+    let desc = if s.member || !who.is_empty() { who } else if docker { "Docker".into() } else { [info.map(|i| crate::localized_format!("版本 {}", "Version {}", i.version)), storage.map(String::from), region].into_iter().flatten().collect::<Vec<_>>().join(" · ") };
     let app = env!("CARGO_PKG_VERSION");
     #[cfg(not(target_family = "wasm"))]
     let older = info.is_some_and(|i| fdl_core::remote::cloud::deploy::older(&i.version, app));

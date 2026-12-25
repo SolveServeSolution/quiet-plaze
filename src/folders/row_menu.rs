@@ -72,7 +72,7 @@ pub(crate) fn folder_menu(m: FolderMenu, sort: Option<MenuItem>, copy: Vec<MenuI
         .when_some(m.subfolders, |d, on| d.child(MenuItem::new("fr-subfolders").icon("folder-open").label(tr("包含子文件夹", "Include Subfolders")).checked(on).on_click(ask(to, RowAct::Subfolders))).child(MenuSeparator::new()))
         .when(m.create, |d| d
             .child(row("fr-new-doc", "doc", tr("新建文档", "New document")).on_click(ask(to, RowAct::NewDoc)))
-            .child(row("fr-new-folder", "folder", tr("新建文件夹", "New folder")).on_click(ask(to, RowAct::NewFolder))))
+            .when(!crate::platform::own_site(), |d| d.child(row("fr-new-folder", "folder", tr("新建文件夹", "New folder")).on_click(ask(to, RowAct::NewFolder)))))
         // as a page's row menu has it (after 新建, before the rest): its page in a window of its own
         .child(row("fr-tab", "plus", tr("在新标签页中打开", "Open in New Tab")).on_click(ask(to, RowAct::Open(crate::shell::OpenIn::Tab))))
         .child(row("fr-side", "page-width", tr("在右侧打开", "Open to the Side")).on_click(ask(to, RowAct::Open(crate::shell::OpenIn::Side))))

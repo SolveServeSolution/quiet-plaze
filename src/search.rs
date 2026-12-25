@@ -645,7 +645,7 @@ pub(crate) fn entry_icon(e: &Entry) -> Div {
     match &e.icon {
         _ if e.meta.named_by_file() => doc_icon_named(file_glyph(&e.meta)),
         // a folder (a top-level one too) has the sidebar's folder glyph, not a page's
-        None if (e.meta.folder.is_some() && e.note.is_none()) || crate::shared_store::top_of_row(&e.id).is_some() => doc_icon_named("folder"),
+        None if (e.meta.folder.is_some() && e.note.is_none()) || crate::shared_store::top_of_row(&e.id).is_some() => doc_icon_named(crate::shared_store::folder_glyph(&e.id)),
         Some(em) => div().flex_none().size(px(24.)).mr(px(10.)).flex().items_center().justify_center().text_size(px(20.)).child(em.clone()),
         None => doc_icon(),
     }

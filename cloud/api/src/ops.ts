@@ -18,11 +18,11 @@ export const UNDELETE_DAYS = 30;
 /** Exports a person may start in a day. */
 const EXPORTS_PER_DAY = 5;
 
-export function library(r: any): LibraryBody {
+export function library(r: any, workspace?: string): LibraryBody {
   const out: LibraryBody = { id: r.id, name: r.name, format: r.format, head: r.head ?? null, created: r.created_at, updated: r.updated_at, bytes: r.bytes ?? 0, files: r.files ?? 0 };
   // Only for an encrypted library: a plaintext one reads as before.
   if (r.enc && r.enc !== "none") Object.assign(out, { enc: r.enc, meta: r.meta ?? null, plaintext_purged: r.plaintext_purged_at ?? null });
-  if (r.workspace_id) out.workspace = r.workspace_id;
+  else if (workspace ?? r.workspace_id) out.workspace = workspace ?? r.workspace_id;
   return out;
 }
 
@@ -39,9 +39,9 @@ export async function me(env: Env, user: string): Promise<Me> {
   };
 }
 
-export async function libraries(env: Env, user: string): Promise<LibraryBody[]> {
+export async function libraries(env: Env, user: string, workspace?: string): Promise<LibraryBody[]> {
   const rows = await env.DB.prepare("SELECT * FROM libraries WHERE user_id = ? AND deleted_at IS NULL ORDER BY created_at").bind(user).all<any>();
-  return rows.results.map(library);
+  return rows.results.map((r) => library(r, workspace));
 }
 
 export async function deletedLibraries(env: Env, user: string): Promise<DeletedLibrary[]> {
@@ -201,7 +201,7 @@ export async function sessionsOf(env: Env, user: string, current: string | null)
  * Ends one of the account's sessions (`id`), or all of them (null), and closes their live feeds:
  * that device's next request gets 401 and it asks to sign in again; its folders stay on it.
  */
-export async function revokeSessions(env: Env, user: string, id: string | null, current: string | null = null): Promise<Revoked> {
+export async function revokeSessions(env: Env, user: string, id: string | null, current: string | null = null, libraryOwner = user): Promise<Revoked> {
   if (id !== null && !/^[0-9a-f]{16}$/.test(id)) fail("not_found", "no such session");
   const which = id === null ? "" : " AND substr(token_hash, 1, 16) = ?";
   const args = id === null ? [user] : [user, id];
@@ -212,7 +212,7 @@ export async function revokeSessions(env: Env, user: string, id: string | null, 
     env.DB.prepare(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL${which}`).bind(t, ...args),
     env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'sessions_revoked', ?, ?)").bind(user, id === null ? `all ${rows.length}` : "one", t),
   ]);
-  await closeFeeds(env, user, rows.map((r) => sessionId(r.token_hash)));
+  await closeFeeds(env, libraryOwner, rows.map((r) => sessionId(r.token_hash)));
   return { revoked: rows.length, current: current !== null && rows.some((r) => r.token_hash === current) };
 }
 

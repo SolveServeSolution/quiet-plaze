@@ -24,7 +24,7 @@ impl FolderPage {
         // the row above the pictures: the subfolders (unless hidden), then the pages
         let subs: Vec<&Entry> = entries.iter().filter(|e| is_subfolder(e)).chain(entries.iter().filter(|e| !is_subfolder(e))).collect();
         if cards.list.is_empty() && subs.is_empty() {
-            return Some(crate::trash::empty_state("illus/empty-list.svg", tr("这个文件夹还是空的", "This folder is empty")).into_any_element());
+            return Some(crate::trash::empty_state("illus/empty-list.svg", crate::shared_store::nothing_in(folder)).into_any_element());
         }
         let width = (main_w - SIDE * 2.).max(1.);
         let (target, gap) = (look.column(), look.spacing());

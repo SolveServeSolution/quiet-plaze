@@ -1163,33 +1163,6 @@ pub fn google_here(base: &str, cx: &mut App) {
     changed(cx)
 }
 
-/// The owner's: shared workspace `id` (None: a new one) made what `c` says; an error in words for its dialog.
-pub fn share(id: Option<String>, c: api::ChangeWorkspace, cx: &mut App) -> Task<Result<(), String>> {
-    let Some((rt, token)) = the(cx).and_then(|rt| { let t = rt.token.clone()?; Some((rt, t)) }) else { return Task::ready(Err("signed out".into())) };
-    let (home, http, tx) = (rt.home.clone(), rt.http.clone(), rt.events.clone());
-    cx.background_spawn(async move {
-        let mut api = home.api(http, local::platform());
-        api.token = Some(token.clone());
-        api.share(id.as_deref(), &c).map_err(|e| { runtime::log(&format!("cloud: share: {e}")); super::ui::error_text(&e) })?;
-        shared_again(&home, &api, token, &tx);
-        Ok(())
-    })
-}
-
-/// 停止共享 workspace `id`: its folders stay the owner's.
-pub fn unshare(id: &str, cx: &mut App) {
-    let Some(rt) = the(cx) else { return };
-    let Some(token) = rt.token.clone() else { return };
-    let (id, home, tx, t) = (id.to_string(), rt.home.clone(), rt.events.clone(), token.clone());
-    runtime::account_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-unshare", move |api| { api.unshare(&id)?; shared_again(&home, api, t, &tx); Ok(None) });
-}
-
-/// The workspaces as they are now, and which folders are shared from here on.
-fn shared_again(home: &Home, api: &local::Api, token: String, tx: &std::sync::mpsc::Sender<Event>) {
-    if let Ok(libs) = api.libraries() { home.note_shared(&libs) }
-    if let Ok(w) = api.workspaces() { let _ = tx.send(Event::Workspaces(token, w)); }
-}
-
 fn connect_error(e: &Error, base: &str) -> String {
     match e {
         Error::Auth(_) => crate::l10n::tr("密钥或配对码不对：可能已经更换了密钥，或者配对码用过、过期了。在已连接的设备上点「添加设备」拿一个新的。", "The key or code didn’t work: the key may have been replaced, or the code used or expired. Get a new one with Add Device on a connected device.").into(),

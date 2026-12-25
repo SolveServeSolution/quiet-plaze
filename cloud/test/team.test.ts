@@ -1,6 +1,6 @@
-// People on a self-hosted server (docs/design/cloud-teams.md): who may sign in with Google, what a
-// member reaches (the shared folders' files, and only those), and that taking someone or a folder out
-// ends it at once, an open live feed included.
+// People on a self-hosted server (docs/design/cloud-teams.md): one workspace for the whole server, like Outline.
+// Anyone at the company's Google domain may sign in, see and edit all collections in that workspace, and make new
+// ones; renaming, deleting and server administration stay the owner's.
 import { SELF } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
@@ -22,16 +22,11 @@ const status = async (r: Promise<Response>) => (await r).status;
 let boss: string;
 beforeAll(async () => { boss = (await body<SignedIn>(call(null, "POST", "/v1/auth/pair", { secret: KEY, device_id: "id-mac", device_name: "mac", platform: "macos" }))).token; });
 
-async function shared(name: string, libraries: string[], members: string[]): Promise<Workspace> {
-  const w = await body<Workspace>(call(boss, "POST", "/v1/workspaces", { name }));
-  const r = await call(boss, "PATCH", `/v1/workspaces/${w.id}`, { libraries, members });
-  expect(r.status).toBe(200);
-  return r.json() as Promise<Workspace>;
-}
-
 describe("signing in with Google", () => {
   it("says it can, and lets in the company's accounts only", async () => {
-    expect((await body<Status>(call(null, "GET", "/v1/status"))).server?.google).toEqual({ client_id: "test.apps.googleusercontent.com", domains: ["corp.test"] });
+    const st = await body<Status>(call(null, "GET", "/v1/status"));
+    expect(st.server?.google).toEqual({ client_id: "test.apps.googleusercontent.com", domains: ["corp.test"] });
+    expect(st.server?.workspace).toBe("corp.test");
     expect(await status(google("dev:x@elsewhere.test"))).toBe(403);
     expect(await status(google("dev:x@corp.test.elsewhere.test"))).toBe(403);
     // An id token handed over as one, not by the code this server trades, is not taken.
@@ -41,6 +36,8 @@ describe("signing in with Google", () => {
     expect(me.user.id).not.toBe("u_owner");
     // The owner's address is the owner, as the key is.
     expect((await body<Me>(call(await person("boss@corp.test"), "GET", "/v1/me"))).user.id).toBe("u_owner");
+    // And goes by their Google name from then on, on a device connected with the key too.
+    expect((await body<Me>(call(boss, "GET", "/v1/me"))).user).toMatchObject({ id: "u_owner", email: "boss@corp.test", name: "boss" });
   });
 
   it("goes by the domain that manages the account, not by its address", async () => {
@@ -86,142 +83,96 @@ describe("signing in with Google", () => {
   });
 });
 
-describe("a shared workspace", () => {
-  it("is what a member sees, reads and writes, and nothing beside it", async () => {
-    const [lib, secret] = [await newLibrary(boss, "Work"), await newLibrary(boss, "Diary")];
+describe("the server's one workspace", () => {
+  it("puts every collection in the one workspace for everyone who signs in", async () => {
+    const lib = await newLibrary(boss, "Handbook");
     const first = await commit(boss, { "a.md": "one\n" }, null);
     await move(boss, lib, null, first);
-    await move(boss, secret, null, await commit(boss, { "d.md": "mine\n" }, null));
-    // Added before she ever signed in, the address as she'd never type it.
-    const w = await shared("Office", [lib], [" Bea@Corp.test "]);
-    expect(w).toMatchObject({ name: "Office", role: "owner", libraries: [lib], members: [{ email: "bea@corp.test", name: null }] });
     const [bea, cal] = [await person("bea@corp.test"), await person("cal@corp.test")];
 
-    expect((await body<Libraries>(call(bea, "GET", "/v1/libraries"))).libraries).toMatchObject([{ id: lib, workspace: w.id }]);
-    expect((await body<Libraries>(call(boss, "GET", "/v1/libraries"))).libraries.find((l) => l.id === secret)!.workspace).toBeUndefined();
-    expect((await body<Workspaces>(call(bea, "GET", "/v1/workspaces"))).workspaces).toMatchObject([{ id: w.id, role: "member", members: [{ email: "bea@corp.test", name: "bea" }] }]);
+    for (const who of [boss, bea, cal]) {
+      const libs = (await body<Libraries>(call(who, "GET", "/v1/libraries"))).libraries;
+      expect(libs.find((l) => l.id === lib)).toMatchObject({ id: lib, name: "Handbook", workspace: "w_company" });
+    }
+    const ws = (await body<Workspaces>(call(bea, "GET", "/v1/workspaces"))).workspaces;
+    expect(ws.length).toBe(1);
+    expect(ws[0]).toMatchObject({ id: "w_company", role: "member", everyone: true });
+    expect(ws[0].libraries).toContain(lib);
+    expect(ws[0].members.map((m) => m.email)).toContain("bea@corp.test");
+
     const second = await commit(bea, { "a.md": "two\n" }, first);
     expect((await move(bea, lib, first, second)).seq).toBe(2);
-    expect(await body(call(boss, "GET", `/v1/libraries/${lib}/head`))).toMatchObject({ commit: second });
+    expect(await body(call(cal, "GET", `/v1/libraries/${lib}/head`))).toMatchObject({ commit: second });
     expect(await status(call(bea, "GET", `/v1/libraries/${lib}/log`))).toBe(200);
-
-    // Not shared, or no member: as if it weren't there.
-    for (const [who, id] of [[bea, secret], [cal, lib], [cal, secret]]) for (const [m, path] of [["GET", ""], ["GET", "/head"], ["GET", "/log"], ["POST", "/changes"], ["DELETE", ""]]) expect(await status(call(who, m, `/v1/libraries/${id}${path}`, m === "POST" ? { from: null } : undefined))).toBe(404);
-    expect((await body<Libraries>(call(cal, "GET", "/v1/libraries"))).libraries).toEqual([]);
-    expect((await body<Workspaces>(call(cal, "GET", "/v1/workspaces"))).workspaces).toEqual([]);
-    expect(await status(call(cal, "GET", `/v1/objects/${first}`))).toBe(403);
-    expect(await status(call(cal, "POST", "/v1/objects/missing", { shas: [first] }))).toBe(403);
+    expect(await put(bea, "blob", enc.encode("from bea\n"))).toMatch(/^[0-9a-f]{40}$/);
   });
 
-  it("for everyone is in front of whoever signs in, nobody added, until it no longer is", async () => {
-    const [lib, secret] = [await newLibrary(boss, "Handbook"), await newLibrary(boss, "Payroll")];
-    const w = await shared("Company", [lib], []);
-    const gus = await person("gus@corp.test");
-    const sees = async () => (await body<Libraries>(call(gus, "GET", "/v1/libraries"))).libraries.map((l) => l.id);
-    expect(w.everyone).toBe(false);
-    expect(await sees()).toEqual([]);
-    expect(await status(call(boss, "PATCH", `/v1/workspaces/${w.id}`, { everyone: "yes" }))).toBe(400);
-    expect(await status(call(gus, "PATCH", `/v1/workspaces/${w.id}`, { everyone: true }))).toBe(403);
-    expect(await body(call(boss, "PATCH", `/v1/workspaces/${w.id}`, { everyone: true }))).toMatchObject({ everyone: true, members: [] });
-    // Already signed in, or only from now on; writing too, and nothing beside it.
-    const hal = await person("hal@corp.test");
-    for (const who of [gus, hal]) {
-      expect((await body<Libraries>(call(who, "GET", "/v1/libraries"))).libraries.map((l) => l.id)).toEqual([lib]);
-      expect((await body<Workspaces>(call(who, "GET", "/v1/workspaces"))).workspaces).toMatchObject([{ id: w.id, role: "member", everyone: true }]);
-      expect(await status(call(who, "GET", `/v1/libraries/${secret}`))).toBe(404);
-    }
-    const first = await commit(hal, { "a.md": "one\n" }, null);
-    expect((await move(hal, lib, null, first)).seq).toBe(1);
-    // Other changes leave it as it is.
-    expect(await body(call(boss, "PATCH", `/v1/workspaces/${w.id}`, { name: "All of us" }))).toMatchObject({ everyone: true });
-    expect(await status(call(boss, "PATCH", `/v1/workspaces/${w.id}`, { everyone: false }))).toBe(200);
-    expect(await sees()).toEqual([]);
-    expect(await status(call(hal, "GET", `/v1/libraries/${lib}/head`))).toBe(404);
-  });
-
-  it("makes the company's workspace by itself, everyone's, where members make folders", async () => {
+  it("takes WORKSPACE_NAME and lets members make collections, never a second workspace", async () => {
     const ina = await person("ina@corp.test");
     const E2 = { ...E, WORKSPACE_NAME: " Corp Inc " } as any;
-    const ask = (who: string, m: string, path: string, b?: unknown) => api.fetch(new Request(`${BASE}${path}`, { method: m, headers: { "Quiet-Protocol": String(P.protocol), "Content-Type": "application/json", Authorization: `Bearer ${who}` }, body: b === undefined ? undefined : JSON.stringify(b) }), E2, { waitUntil() {}, passThroughOnException() {} } as any) as Promise<Response>;
+    const ask = (who: string | null, m: string, path: string, b?: unknown) => api.fetch(new Request(`${BASE}${path}`, { method: m, headers: { "Quiet-Protocol": String(P.protocol), "Content-Type": "application/json", ...(who ? { Authorization: `Bearer ${who}` } : {}) }, body: b === undefined ? undefined : JSON.stringify(b) }), E2, { waitUntil() {}, passThroughOnException() {} } as any) as Promise<Response>;
+    expect((await body<Status>(ask(null, "GET", "/v1/status"))).server?.workspace).toBe("Corp Inc");
     const mine = async (who: string) => (await body<Workspaces>(ask(who, "GET", "/v1/workspaces"))).workspaces;
-    expect(await mine(ina)).toMatchObject([{ id: "w_company", name: "Corp Inc", role: "member", everyone: true, libraries: [] }]);
-    const made = await body<Library>(ask(ina, "POST", "/v1/libraries", { name: "Ideas", format: 6, workspace: "w_company" }));
-    expect((await mine(ina))[0].libraries).toEqual([made.id]);
-    expect((await body<Libraries>(ask(boss, "GET", "/v1/libraries"))).libraries.map((l) => l.id)).toContain(made.id);
+    expect(await mine(ina)).toMatchObject([{ id: "w_company", name: "Corp Inc", role: "member", everyone: true }]);
+
+    // Made with or without `workspace`: both join the one workspace.
+    const made = await body<Library>(ask(ina, "POST", "/v1/libraries", { name: "Ideas", format: 6 }));
+    const made2 = await body<Library>(ask(ina, "POST", "/v1/libraries", { name: "Roadmap", format: 6, workspace: "w_company" }));
+    expect(made.workspace).toBe("w_company");
+    expect((await mine(ina))[0].libraries).toEqual(expect.arrayContaining([made.id, made2.id]));
+    expect((await body<Libraries>(ask(boss, "GET", "/v1/libraries"))).libraries.map((l) => l.id)).toEqual(expect.arrayContaining([made.id, made2.id]));
     const joe = await person("joe@corp.test");
     expect((await move(joe, made.id, null, await commit(joe, { "a.md": "hi\n" }, null))).seq).toBe(1);
-    // Not in a workspace they aren't in, nor one that isn't there; not deleted by them either.
-    const closed = await shared("Closed", [], []);
-    for (const workspace of [closed.id, "w_none", 5]) expect([workspace, await status(ask(ina, "POST", "/v1/libraries", { name: "x", format: 6, workspace }))]).toEqual([workspace, 404]);
-    expect(await status(ask(ina, "DELETE", `/v1/libraries/${made.id}`))).toBe(403);
-    // It stays the company's: by its name, everyone's, never ended, and what the owner keeps apart stays apart.
-    const own = await newLibrary(boss, "Apart");
-    await ask(boss, "PATCH", "/v1/workspaces/w_company", { name: "Other", everyone: false });
+
+    // No other workspace can be named, made or deleted.
+    expect(await status(ask(ina, "POST", "/v1/libraries", { name: "x", format: 6, workspace: "w_other" }))).toBe(404);
+    expect(await status(ask(boss, "POST", "/v1/workspaces", { name: "Second" }))).toBe(400);
     expect(await status(ask(boss, "DELETE", "/v1/workspaces/w_company"))).toBe(400);
-    expect((await mine(ina))[0]).toMatchObject({ name: "Corp Inc", everyone: true, libraries: [made.id] });
-    expect(await status(ask(ina, "GET", `/v1/libraries/${own}/head`))).toBe(404);
-    // Without the setting it is a workspace like any other, and ends like one.
-    expect(await status(call(boss, "DELETE", "/v1/workspaces/w_company"))).toBe(200);
+    // WORKSPACE_NAME wins over PATCH; without WORKSPACE_NAME, PATCH renames the one workspace.
+    await ask(boss, "PATCH", "/v1/workspaces/w_company", { name: "Other" });
+    expect((await mine(ina))[0].name).toBe("Corp Inc");
+    expect((await body<Workspace>(call(boss, "PATCH", "/v1/workspaces/w_company", { name: "  Our Team " }))).name).toBe("Our Team");
+    expect(await status(call(boss, "PATCH", "/v1/workspaces/w_company", { name: " " }))).toBe(400);
+    expect(await status(call(boss, "PATCH", "/v1/workspaces/w_other", { name: "x" }))).toBe(404);
   });
 
-  it("leaves everything else to the owner", async () => {
-    const lib = await newLibrary(boss, "Own");
-    const w = await shared("Rules", [lib], ["dan@corp.test"]);
+  it("leaves deleting, renaming and server administration to the owner", async () => {
+    const lib = await newLibrary(boss, "Managed");
     const dan = await person("dan@corp.test");
-    // Not `forbidden`, which the app takes for a session that ended.
-    expect(await body(call(dan, "POST", "/v1/libraries", { name: "x", format: 6 }))).toMatchObject({ error: { code: "owner_only" } });
     for (const [m, path, b] of [
       ["PATCH", `/v1/libraries/${lib}`, { name: "x" }], ["DELETE", `/v1/libraries/${lib}`], ["POST", `/v1/libraries/${lib}/history/clear`, {}], ["POST", `/v1/libraries/${lib}/purge`], ["POST", `/v1/libraries/${lib}/undelete`],
       ["GET", `/v1/libraries/${lib}/space/files`], ["GET", `/v1/libraries/${lib}/keys`], ["PUT", `/v1/libraries/${lib}/keys`, { keys: [] }], ["POST", `/v1/libraries/${lib}/encrypt`, {}], ["POST", `/v1/libraries/${lib}/decrypt`, {}],
-      ["POST", "/v1/libraries", { name: "x", format: 6 }], ["POST", "/v1/workspaces", { name: "x" }], ["PATCH", `/v1/workspaces/${w.id}`, { members: [] }], ["DELETE", `/v1/workspaces/${w.id}`],
+      ["POST", "/v1/workspaces", { name: "x" }], ["PATCH", "/v1/workspaces/w_company", { name: "x" }], ["DELETE", "/v1/workspaces/w_company"],
       ["POST", "/v1/pair"], ["POST", "/v1/selfhost/key"], ["GET", "/v1/me/space"], ["POST", "/v1/me/export", {}], ["GET", "/v1/me/export"], ["GET", "/v1/me/old-apps"], ["GET", "/v1/keys/log"], ["POST", "/v1/keys/log", {}], ["DELETE", "/v1/sessions?device=id-mac-000"], ["DELETE", "/v1/me", { confirm: "x" }],
     ] as [string, string, unknown?][]) expect([m, path, await status(call(dan, m, path, b))]).toEqual([m, path, 403]);
-    // Signing out ends his sessions, never the owner's.
+    // Revoking his sessions closes his live feed too, never the owner's.
+    const r = await SELF.fetch(`${BASE}/v1/libraries/${lib}/live?protocol=1`, { headers: { Upgrade: "websocket", Authorization: `Bearer ${dan}` } });
+    const ws = r.webSocket!;
+    ws.accept();
+    const closed = new Promise<number>((ok) => ws.addEventListener("close", (e) => ok(e.code)));
     expect(await status(call(dan, "DELETE", "/v1/sessions"))).toBe(200);
+    expect(await closed).toBe(4401);
     expect(await status(call(dan, "GET", "/v1/me"))).toBe(401);
     expect(await status(call(boss, "GET", "/v1/me"))).toBe(200);
-  });
-
-  it("ends at once for whoever is taken out, an open feed too", async () => {
-    const lib = await newLibrary(boss, "Live");
-    const w = await shared("Feed", [lib], ["eli@corp.test", "fay@corp.test"]);
-    const [eli, fay] = [await person("eli@corp.test"), await person("fay@corp.test")];
-    const open = async (t: string) => {
-      const r = await SELF.fetch(`${BASE}/v1/libraries/${lib}/live?protocol=1`, { headers: { Upgrade: "websocket", Authorization: `Bearer ${t}` } });
-      if (r.webSocket) r.webSocket.accept();
-      return r;
-    };
-    const ws = (await open(eli)).webSocket!;
-    const closed = new Promise<number>((ok) => ws.addEventListener("close", (e) => ok(e.code)));
-    expect((await body<Workspace>(call(boss, "PATCH", `/v1/workspaces/${w.id}`, { members: ["fay@corp.test"] }))).members.map((m) => m.email)).toEqual(["fay@corp.test"]);
-    expect(await closed).toBe(4401);
-    expect((await open(eli)).status).toBe(404);
-    expect(await status(call(eli, "GET", `/v1/libraries/${lib}/head`))).toBe(404);
-    expect((await open(fay)).status).toBe(101);
-    // The folder taken out of it, then the workspace ended: the folder stays the owner's.
-    await call(boss, "PATCH", `/v1/workspaces/${w.id}`, { libraries: [] });
-    expect(await status(call(fay, "GET", `/v1/libraries/${lib}/head`))).toBe(404);
-    await call(boss, "PATCH", `/v1/workspaces/${w.id}`, { libraries: [lib] });
-    expect(await status(call(fay, "GET", `/v1/libraries/${lib}/head`))).toBe(200);
-    expect(await status(call(boss, "DELETE", `/v1/workspaces/${w.id}`))).toBe(200);
-    expect(await status(call(fay, "GET", `/v1/libraries/${lib}/head`))).toBe(404);
-    expect(await status(call(boss, "GET", `/v1/libraries/${lib}/head`))).toBe(200);
     expect(await inDO(libraryStub(lib), (_, s) => s.getWebSockets().filter((x) => x.readyState === WebSocket.OPEN).length)).toBe(0);
   });
 
-  it("takes only people who could sign in, and folders that are the owner's", async () => {
-    const w = await body<Workspace>(call(boss, "POST", "/v1/workspaces", { name: "  Checks " }));
-    expect(w.name).toBe("Checks");
-    expect(await status(call(boss, "POST", "/v1/workspaces", { name: " " }))).toBe(400);
-    for (const b of [{ members: ["x@elsewhere.test"] }, { members: ["nobody"] }, { members: "x" }, { libraries: ["nope"] }, { name: "" }]) expect([b, await status(call(boss, "PATCH", `/v1/workspaces/${w.id}`, b))]).toEqual([b, 400]);
-    expect((await body<Workspace>(call(boss, "PATCH", `/v1/workspaces/${w.id}`, { libraries: [`l_${"a".repeat(26)}`] }))).libraries).toEqual([]);
-    expect(await status(call(boss, "PATCH", "/v1/workspaces/w_none", { name: "x" }))).toBe(404);
-    // A folder is in one workspace at most: sharing it again moves it.
-    const lib = await newLibrary(boss, "Moves");
-    const [a, b] = [await shared("A", [lib], []), await shared("B", [lib], [])];
-    const now = (await body<Workspaces>(call(boss, "GET", "/v1/workspaces"))).workspaces;
-    expect([a, b].map((x) => now.find((y) => y.id === x.id)!.libraries)).toEqual([[], [lib]]);
-    expect((await body<Library>(call(boss, "GET", `/v1/libraries/${lib}`))).name).toBe("Moves");
-    expect(await put(boss, "blob", enc.encode("still the owner's\n"))).toMatch(/^[0-9a-f]{40}$/);
+  it("tells a browser's other tab of an edit, and not the tab that made it", async () => {
+    const r = await call(null, "POST", "/v1/auth/google", { code: "dev:tab@corp.test", code_verifier: "v", redirect_uri: "http://127.0.0.1:1", nonce: "n", device_id: "browser-0001", device_name: "Brave", platform: "web" });
+    const t = ((await r.json()) as SignedIn).token;
+    const lib = (await body<Library>(call(t, "POST", "/v1/libraries", { name: "Tabs", format: P.format }))).id;
+    const tab = async (id: string) => {
+      const ws = (await SELF.fetch(`${BASE}/v1/libraries/${lib}/live?protocol=${P.protocol}&caps=peers&device=browser-0001-${id}`, { headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": `quiet, bearer.${t}` } })).webSocket!;
+      const heard: any[] = [];
+      ws.addEventListener("message", (e) => { heard.push(JSON.parse(e.data as string)); });
+      ws.accept();
+      return heard;
+    };
+    const a = await tab("aaaa"), b = await tab("bbbb");
+    await expect.poll(() => a.filter((m) => m.type === "peers").at(-1)?.devices).toBe(1);
+    const c = await commit(t, { "a.md": "hello" }, null);
+    expect(await status(call(t, "POST", `/v1/libraries/${lib}/head`, { expect: null, commit: c }, { "Quiet-Device": "browser-0001-aaaa" }))).toBe(200);
+    await expect.poll(() => b.filter((m) => m.type === "head").at(-1)?.commit).toBe(c);
+    expect(a.some((m) => m.commit === c)).toBe(false);
   });
 });

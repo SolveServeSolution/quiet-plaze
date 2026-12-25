@@ -31,7 +31,7 @@ fn sample(state: &str) -> CloudStatus {
         s.account = AccountState::SignedIn { email: String::new(), name: "Quiet".into(), picture: None };
         s.usage = Some(fdl_core::remote::cloud::api::Usage { current: 312 << 20, history: 41 << 20, quota: 4 << 30, pending: 0 });
         s.sign_ins.clear();
-        s.server = Some(OwnServer { base: "https://quiet-sync.han.workers.dev".into(), info: Some(fdl_core::remote::cloud::api::ServerInfo { version: "0.2.2".into(), storage: "do".into(), region: "apac".into(), key: "set".into(), quota: 4 << 30, google: None }), cloudflare: true });
+        s.server = Some(OwnServer { base: "https://quiet-sync.han.workers.dev".into(), info: Some(fdl_core::remote::cloud::api::ServerInfo { version: "0.2.2".into(), storage: "do".into(), region: "apac".into(), key: "set".into(), quota: 4 << 30, workspace: None, google: None }), cloudflare: true });
         if own == "shared" || own == "member" { teams(&mut s, own == "member") }
         if own == "keep" { s.setup = Some(Setup::Keep { link: "https://quiet-sync.han.workers.dev/pair#qk_5k2m7q3x9w4z6v8t2r5n7p3c4d6f8h2j4k6m8n2p4q6r8s".into(), app_link: "quietmd://open?view=sync&connect=https%3A%2F%2Fquiet-sync.han.workers.dev%2Fpair%23qk_5k2m7q3x9w4z6v8t2r5n7p3c4d6f8h2j4k6m8n2p4q6r8s".into() }) }
         if own == "gone" { s.account = AccountState::Expired { email: String::new() }; for f in s.folders.iter_mut().filter(|f| f.library.is_some()) { f.state = SyncState::Attention(Reason::SignIn) } }
@@ -57,7 +57,7 @@ fn sample(state: &str) -> CloudStatus {
     s
 }
 
-/// A company's server with two shared workspaces: its owner's look, or a member's with one folder still to bring down.
+/// A company's server and its workspace: its owner's look, or a member's with one folder still to bring down.
 fn teams(s: &mut CloudStatus, member: bool) {
     use fdl_core::remote::cloud::api::{GoogleServer, Workspace, WorkspaceMember};
     let srv = s.server.as_mut().unwrap();
@@ -67,8 +67,7 @@ fn teams(s: &mut CloudStatus, member: bool) {
     let person = |n: &str| WorkspaceMember { email: format!("{}@han.example", n.to_lowercase()), name: Some(n.into()) };
     let role = if member { "member" } else { "owner" };
     let here = s.folders.iter().find_map(|f| f.library.clone()).unwrap_or_default();
-    s.workspaces = vec![Workspace { id: "w1".into(), name: "Product".into(), role: role.into(), everyone: true, libraries: vec![here, "lib-x".into()], members: vec![person("Mei"), person("Harvey")] },
-        Workspace { id: "w2".into(), name: "Finance".into(), role: role.into(), everyone: false, libraries: vec![], members: vec![person("Mei")] }];
+    s.workspaces = vec![Workspace { id: "w_company".into(), name: "Han’s".into(), role: role.into(), everyone: true, libraries: vec![here, "lib-x".into()], members: vec![person("Mei"), person("Harvey")] }];
     if member { s.member = true; s.usage = None; s.deleted.clear(); s.account = AccountState::SignedIn { email: "mei@han.example".into(), name: "Mei".into(), picture: None } }
 }
 

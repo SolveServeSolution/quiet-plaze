@@ -43,7 +43,7 @@ struct List {
 }
 
 pub struct Spaces {
-    /// None: nothing remembered (a test run, a phone, the web but for a server's own site: `follow`).
+    /// None: nothing remembered (a test run, a phone, the web).
     file: Option<PathBuf>,
     list: List,
 }
@@ -54,15 +54,11 @@ impl Spaces {
     /// `spaces.json` beside `folders.json`, or where `QUIET_MD_SPACES` says. A run on a library or a
     /// folder list of its own (`QUIET_MD_HOME`, `QUIET_MD_FOLDERS`) remembers none without it.
     fn file() -> Option<PathBuf> {
-        if cfg!(target_family = "wasm") { return Some(Self::web_file()).filter(|f| f.fs_exists()) }
-        if cfg!(mobile) { return None }
+        if cfg!(any(target_family = "wasm", mobile)) { return None }
         if let Some(f) = std::env::var_os("QUIET_MD_SPACES") { return Some(PathBuf::from(f)) }
         if std::env::var_os("QUIET_MD_HOME").is_some() || std::env::var_os("QUIET_MD_FOLDERS").is_some() { return None }
         Some(crate::app_dirs::data_local()?.join("quiet-md").join("spaces.json"))
     }
-
-    /// The browser's, there once a server's own site has written it (`follow`): with the settings, which it keeps.
-    fn web_file() -> PathBuf { crate::app_settings::settings_dir().join("spaces.json") }
 
     /// One, holding everything, remembered nowhere.
     pub fn transient() -> Self { Self::read(None, &[], None, None) }
@@ -165,37 +161,6 @@ impl Spaces {
         if self.lone() { return vec![] }
         open.iter().filter(|k| self.list.spaces.iter().filter(|s| s.folders.contains(k)).all(|s| s.id == id)).cloned().collect()
     }
-    /// On the site of a server of one's own (cloud-teams.md) the workspaces are that server's: each of `shared`
-    /// (its id there, name and folders), and 个人 with the folders of `open` in none of them: first when `personal`
-    /// (the owner makes folders of their own), else last and only when there are any. The order, tabs and sidebar each had stay.
-    fn following(&self, shared: &[(String, String, Vec<String>)], personal: bool, open: &[String]) -> List {
-        let had = &self.list.spaces;
-        let fill = |s: &mut Space, now: Vec<String>| { s.folders.retain(|k| now.contains(k)); let new: Vec<String> = now.into_iter().filter(|k| !s.folders.contains(k)).collect(); s.folders.extend(new); };
-        let rest: Vec<String> = open.iter().filter(|k| !shared.iter().any(|x| x.2.contains(k))).cloned().collect();
-        let own = (personal || !rest.is_empty() || shared.is_empty()).then(|| {
-            let mut own = had.iter().find(|s| s.name.is_empty()).cloned().unwrap_or_else(|| Space { id: new_id(), ..Default::default() });
-            fill(&mut own, rest);
-            own
-        });
-        let (first, last) = if personal { (own, None) } else { (None, own) };
-        let mut spaces: Vec<Space> = first.into_iter().collect();
-        for (id, name, folders) in shared {
-            let mut s = had.iter().find(|s| s.id == *id).cloned().unwrap_or_else(|| Space { id: id.clone(), color: Some(spaces.len() as u8), ..Default::default() });
-            s.name = name.clone();
-            fill(&mut s, folders.clone());
-            spaces.push(s);
-        }
-        spaces.extend(last);
-        let active = spaces.iter().find(|s| s.id == self.list.active).unwrap_or(&spaces[0]).id.clone();
-        List { v: VERSION, active, open: vec![], spaces }
-    }
-    /// Whether `follow` with these would change nothing.
-    pub fn follows(&self, shared: &[(String, String, Vec<String>)], personal: bool, open: &[String]) -> bool { self.kept() && self.following(shared, personal, open) == self.list }
-    /// The workspaces are the server's from here on, remembered in this browser.
-    pub fn follow(&mut self, shared: &[(String, String, Vec<String>)], personal: bool, open: &[String]) {
-        self.list = self.following(shared, personal, open);
-        if cfg!(target_family = "wasm") { self.file = Some(Self::web_file()); }
-    }
     /// The window's tabs or sidebar of workspace `id` written down; false when nothing changed.
     pub fn keep(&mut self, id: &str, f: impl FnOnce(&mut Space)) -> bool {
         let Some(s) = self.get_mut(id) else { return false };
@@ -263,40 +228,6 @@ mod tests {
         assert_eq!(s.active(), first);
         // the last one stays
         assert!(s.remove(&first, &open).is_empty() && s.all().len() == 1);
-    }
-
-    #[test]
-    fn a_servers_own_site_shows_the_servers_workspaces() {
-        let dir = crate::vfs::TestDir::new("quiet-spaces");
-        let team = |folders: &[&str]| ("w_team".to_string(), "Team".to_string(), keys(folders));
-        let (open, ids) = (keys(&["a", "b", "c"]), |s: &Spaces| s.all().iter().map(|x| x.id.clone()).collect::<Vec<_>>());
-        // the owner: their own folders apart from the shared ones, and in front
-        let mut s = at(&dir, &["a", "b", "c"]);
-        let own = s.active().to_string();
-        s.follow(&[team(&["b"])], true, &open);
-        assert!(s.follows(&[team(&["b"])], true, &open) && !s.follows(&[team(&["b", "c"])], true, &open));
-        assert_eq!((ids(&s), s.active()), (vec![own.clone(), "w_team".into()], own.as_str()));
-        assert_eq!((s.folders(&own), s.folders("w_team")), (Some(&keys(&["a", "c"])[..]), Some(&keys(&["b"])[..])));
-        // tabs and the order made here outlast a change there; a folder shared leaves 个人
-        s.set_active("w_team");
-        s.keep("w_team", |w| w.tabs = Some(json!([1])));
-        s.follow(&[team(&["c", "b"])], true, &open);
-        assert_eq!((s.folders("w_team"), s.folders(&own)), (Some(&keys(&["b", "c"])[..]), Some(&keys(&["a"])[..])));
-        assert_eq!((s.active(), s.get("w_team").unwrap().tabs.clone()), ("w_team", Some(json!([1]))));
-        // no longer shared: back to the one of their own, all of it
-        s.follow(&[], true, &open);
-        assert_eq!((ids(&s), s.active(), s.folders(&own)), (vec![own.clone()], own.as_str(), None));
-        // a member has no folders of their own, and so no 个人, until one is shared no more and its copy is left
-        let mut m = at(&dir, &["b"]);
-        m.follow(&[team(&["b"])], false, &keys(&["b"]));
-        assert_eq!((ids(&m), m.active()), (vec!["w_team".to_string()], "w_team"));
-        m.follow(&[team(&[])], false, &keys(&["b"]));
-        assert_eq!((m.all().len(), m.all()[1].folders.clone(), m.active()), (2, keys(&["b"]), "w_team"));
-        // it comes after the server's, one of which is in front to begin with
-        assert_eq!(ids(&m)[0], "w_team");
-        let mut n = at(&dir, &["b"]);
-        n.follow(&[team(&[])], false, &[]);
-        assert_eq!((ids(&n), n.active()), (vec!["w_team".to_string()], "w_team"));
     }
 
     #[test]

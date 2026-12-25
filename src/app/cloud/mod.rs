@@ -33,13 +33,7 @@ fn answer_in(front: crate::app::Win, all: Vec<crate::app::Win>, ask: Ask, cx: &m
         Ask::Acted => { let _ = front.update(cx, |w, _, cx| { w.row_menu = None; cx.notify() }); }
         Ask::SignInEmail { link } => { let _ = front.update(cx, |w, window, cx| open_email(w, link, window, cx)); }
         Ask::RecoverWords => { let _ = front.update(cx, open_recover); }
-        Ask::Share(id) => { let _ = front.update(cx, |w, window, cx| {
-            let view = cx.new(|cx| crate::cloud::ui::shared::Edit::new(id, window, cx));
-            w.shared_edit = Some(w.layer_on(view, |w| &mut w.shared_edit, Workspace::ask, window, cx));
-            cx.notify();
-        }); }
         Ask::OpenShared { name, here, missing } => { let _ = front.update(cx, |w, window, cx| w.open_shared(name, here, missing, window, cx)); }
-        Ask::FollowSpaces { shared, personal, front: go } => { let _ = front.update(cx, |w, window, cx| w.follow_spaces(shared, personal, go, window, cx)); }
         Ask::Confirm(c) => { let _ = front.update(cx, |w, _, cx| {
             use crate::app::Confirm as C;
             w.confirm = Some(match c {
@@ -48,7 +42,6 @@ fn answer_in(front: crate::app::Win, all: Vec<crate::app::Win>, ask: Ask, cx: &m
                 Confirm::RemoveFromCloud(key, name) => C::RemoveFromCloud(key, name),
                 Confirm::RemoveHere(key, name) => C::RemoveFolder(key, name),
                 Confirm::RotateKey => C::RotateKey,
-                Confirm::Unshare(id, name) => C::Unshare(id, name),
                 Confirm::EmptyTrashOf(key, name) => { let n = w.trash.iter().filter(|t| w.store.trash_top(&t.id).as_deref() == Some(key.as_str())).count(); C::EmptyTrashOf(key, name, n) }
             });
             cx.notify()

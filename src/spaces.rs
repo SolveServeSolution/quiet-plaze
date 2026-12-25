@@ -26,13 +26,15 @@ pub(crate) struct Row {
     /// Holds the folder asked about, and is the only one that does.
     pub(crate) holds: bool,
     pub(crate) only: bool,
-    /// The company's own (`api::COMPANY`): its logo, where there is one.
+    /// The one of a server's own site (cloud-teams.md): its logo, where there is one; none to switch to.
     pub(crate) company: bool,
 }
 impl Row {
     pub(crate) fn of(s: &fdl_core::spaces::Space, here: &str) -> Self {
-        Row { id: s.id.clone(), name: name(s), color: usize::from(s.color.unwrap_or(0)) % chip::ALL.len(), here: s.id == here, holds: false, only: false, company: s.id == fdl_core::remote::cloud::api::COMPANY }
+        Row { id: s.id.clone(), name: name(s), color: usize::from(s.color.unwrap_or(0)) % chip::ALL.len(), here: s.id == here, holds: false, only: false, company: false }
     }
+    /// The server's one workspace, on its own site.
+    pub(crate) fn server(name: String) -> Self { Row { id: String::new(), name, color: 0, here: true, holds: false, only: false, company: true } }
 }
 
 /// How many colours there are to pick.
@@ -63,6 +65,9 @@ pub(crate) enum Act {
     Edit,
     /// This folder into or out of workspace `space`.
     Hold { space: String, folder: String },
+    /// From the menu on a server's own site (`server_menu`).
+    Settings,
+    SignOut,
 }
 pub(crate) type OnAct = Rc<dyn Fn(Act, &mut Window, &mut App)>;
 
@@ -86,7 +91,7 @@ fn badge(name: &str, color: usize, company: bool) -> Div {
         .text_size(px(11.)).line_height(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(ink).child(letter)
 }
 
-/// The row at the sidebar's top: the workspace shown, and a menu of them all.
+/// The row at the sidebar's top: the workspace shown, and a menu of them all (on a server's own site, `server_menu`).
 pub(crate) fn switcher(at: &Row, open: bool, slots: &Slots, to: &OnAct) -> Div {
     let (record, press) = (slots.clone(), to.clone());
     div().px(px(SB_X)).pb(px(6.)).child(
@@ -96,27 +101,21 @@ pub(crate) fn switcher(at: &Row, open: bool, slots: &Slots, to: &OnAct) -> Div {
             .children(crate::devtools::anchor_probe(SLOT))
             .child(badge(&at.name, at.color, at.company))
             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(at.name.clone()))
-            .child(icon("chevrons-up-down", 16., Theme::icon()).flex_none())
+            .when(!at.company, |d| d.child(icon("chevrons-up-down", 16., Theme::icon()).flex_none())
+                .tip(tr("切换工作区", "Switch Workspace"), Some(crate::shortcuts::hint("workspace::SwitchWorkspace", "⌘ + ⇧ + K"))))
             .child(canvas(move |b, _, _| { record.borrow_mut().insert(SLOT.into(), b); }, |_, _, _, _| {}).absolute().inset_0())
-            .tip(tr("切换工作区", "Switch Workspace"), Some(crate::shortcuts::hint("workspace::SwitchWorkspace", "⌘ + ⇧ + K")))
             .on_mouse_down(MouseButton::Left, move |_, window, cx| { cx.stop_propagation(); press(Act::Toggle, window, cx) }))
 }
 
-/// `m` drawn over the window, `rows` the workspaces, `shared` those of the server not here yet; `new`, `edit`:
-/// whether this person may make one, and change the one shown (a server's own site: its owner).
-pub(crate) fn menu(m: &Menu, rows: &[Row], shared: &[Shared], (new, edit): (bool, bool), to: &OnAct) -> AnyElement {
-    let (out, keys) = (to.clone(), to.clone());
-    let menu = Popover::new("space-menu").menu().w(px(crate::design::menu_w::SM))
-        .on_mouse_down_out(move |_, window, cx| out(Act::Close, window, cx))
-        .keyboard(move |window, cx| keys(Act::Close, window, cx));
+/// `m` drawn over the window, `rows` the workspaces, `shared` those of the server not here yet.
+pub(crate) fn menu(m: &Menu, rows: &[Row], shared: &[Shared], to: &OnAct) -> AnyElement {
     let here = rows.iter().find(|r| r.here).map(|r| r.name.clone()).unwrap_or_default();
-    let menu = menu.children(rows.iter().enumerate().map(|(i, r)| {
+    let menu = popover(to).children(rows.iter().enumerate().map(|(i, r)| {
         let item = MenuItem::new(("space", i)).leading(badge(&r.name, r.color, r.company)).label(r.name.clone());
         match &m.folder {
             // the last one holding a folder keeps it: out of that one is out of the sidebar (从侧栏移除)
             Some(f) => item.checked(r.holds).disabled(r.only).on_click(ask(to, Act::Hold { space: r.id.clone(), folder: f.clone() })),
             None if r.here => item.checked(true).on_click(ask(to, Act::Close)),
-            None if cfg!(target_family = "wasm") => item.on_click(ask(to, Act::Go(r.id.clone()))),
             None => {
                 let (go, id) = (to.clone(), r.id.clone());
                 item.child(Button::ghost(("space-window", i)).sized(ButtonSize::Xs).icon("copy").relative().children(crate::devtools::anchor_probe(format!("space-window:{}", r.name))).tip(crate::l10n::text("在新窗口中打开"), None).on_click(ask(to, Act::Window(r.id.clone()))))
@@ -125,9 +124,27 @@ pub(crate) fn menu(m: &Menu, rows: &[Row], shared: &[Shared], (new, edit): (bool
         }
     })).children(shared.iter().enumerate().map(|(i, (id, name))| MenuItem::new(("space-shared", i)).leading(badge(name, rows.len() + i, false)).label(name.clone())
             .description(tr("和你共享的工作区，点一下就在这台电脑上打开", "Shared with you. Click to open it on this computer.")).on_click(ask(to, Act::Shared(id.clone())))))
-        .when(new || edit, |d| d.child(MenuSeparator::new()))
-        .when(new, |d| d.child(MenuItem::new("space-new").icon("plus").label(tr("新建工作区…", "New Workspace…")).on_click(ask(to, Act::New(m.folder.clone())))))
-        .when(edit && m.folder.is_none(), |d| d.child(MenuItem::new("space-edit").icon("pen-line").label(crate::localized_format!("编辑「{}」…", "Edit “{}”…", here)).on_click(ask(to, Act::Edit))));
+        .child(MenuSeparator::new())
+        .child(MenuItem::new("space-new").icon("plus").label(tr("新建工作区…", "New Workspace…")).on_click(ask(to, Act::New(m.folder.clone()))))
+        .when(m.folder.is_none(), |d| d.child(MenuItem::new("space-edit").icon("pen-line").label(crate::localized_format!("编辑「{}」…", "Edit “{}”…", here)).on_click(ask(to, Act::Edit))));
+    hung(m, menu)
+}
+
+/// The menu on a server's own site, whose one workspace it hangs under.
+pub(crate) fn server_menu(m: &Menu, to: &OnAct) -> AnyElement {
+    hung(m, popover(to).child(MenuItem::new("space-settings").label(tr("设置", "Settings")).on_click(ask(to, Act::Settings)))
+        .child(MenuSeparator::new())
+        .child(MenuItem::new("space-sign-out").label(tr("退出登录", "Log out")).on_click(ask(to, Act::SignOut))))
+}
+
+fn popover(to: &OnAct) -> Popover {
+    let (out, keys) = (to.clone(), to.clone());
+    Popover::new("space-menu").menu().w(px(crate::design::menu_w::SM))
+        .on_mouse_down_out(move |_, window, cx| out(Act::Close, window, cx))
+        .keyboard(move |window, cx| keys(Act::Close, window, cx))
+}
+
+fn hung(m: &Menu, menu: Popover) -> AnyElement {
     deferred(anchored().anchor(m.corner).position(m.pos).snap_to_window_with_margin(crate::design::menu::margin()).child(menu.fit(crate::design::room(m.pos, m.corner)))).with_priority(crate::design::layer::MENU).into_any_element()
 }
 

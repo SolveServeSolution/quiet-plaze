@@ -2766,9 +2766,9 @@ function socketBearer(req) {
   return void 0;
 }
 __name(socketBearer, "socketBearer");
-function webDevice(req) {
+function webDevice(req, other) {
   const d = req.headers.get("Quiet-Device") ?? new URL(req.url).searchParams.get("device") ?? "";
-  return /^[A-Za-z0-9-]{8,64}$/.test(d) ? d : "web";
+  return /^[A-Za-z0-9-]{8,64}$/.test(d) ? d : other;
 }
 __name(webDevice, "webDevice");
 var SEEN_EVERY = 6e4;
@@ -2786,7 +2786,7 @@ async function authenticate(env, req, ctx, protocol = 0) {
   if (t - s.last_seen > SEEN_EVERY || proto !== (s.protocol ?? 0)) {
     ctx.waitUntil(env.DB.prepare("UPDATE sessions SET last_seen = ?, expires_at = ?, protocol = ? WHERE token_hash = ?").bind(t, t + LIFETIME[s.kind], proto, hash).run());
   }
-  const device = web ? webDevice(req) : s.device_id;
+  const device = s.kind === "web" ? webDevice(req, web ? "web" : s.device_id) : s.device_id;
   if (web && !s.device_id && device !== "web") ctx.waitUntil(env.DB.prepare("UPDATE sessions SET device_id = ? WHERE token_hash = ? AND device_id = ''").bind(device, hash).run());
   return { user: s.user_id, session: hash, device, device_name: s.device_name ?? "", web: !!web };
 }
@@ -3943,10 +3943,10 @@ var JOBS = { purge, drop, export: exportJob, gc };
 var DAY3 = 864e5;
 var UNDELETE_DAYS = 30;
 var EXPORTS_PER_DAY = 5;
-function library(r) {
+function library(r, workspace) {
   const out = { id: r.id, name: r.name, format: r.format, head: r.head ?? null, created: r.created_at, updated: r.updated_at, bytes: r.bytes ?? 0, files: r.files ?? 0 };
   if (r.enc && r.enc !== "none") Object.assign(out, { enc: r.enc, meta: r.meta ?? null, plaintext_purged: r.plaintext_purged_at ?? null });
-  if (r.workspace_id) out.workspace = r.workspace_id;
+  else if (workspace ?? r.workspace_id) out.workspace = workspace ?? r.workspace_id;
   return out;
 }
 __name(library, "library");
@@ -3962,9 +3962,9 @@ async function me(env, user) {
   };
 }
 __name(me, "me");
-async function libraries(env, user) {
+async function libraries(env, user, workspace) {
   const rows = await env.DB.prepare("SELECT * FROM libraries WHERE user_id = ? AND deleted_at IS NULL ORDER BY created_at").bind(user).all();
-  return rows.results.map(library);
+  return rows.results.map((r) => library(r, workspace));
 }
 __name(libraries, "libraries");
 async function deletedLibraries(env, user) {
@@ -4078,7 +4078,7 @@ async function sessionsOf(env, user, current) {
   return rows.results.map((r) => ({ id: sessionId(r.token_hash), kind: r.kind, device_name: r.device_name, platform: r.platform, app_version: r.app_version, created: r.created_at, last_seen: r.last_seen, current: r.token_hash === current }));
 }
 __name(sessionsOf, "sessionsOf");
-async function revokeSessions(env, user, id, current = null) {
+async function revokeSessions(env, user, id, current = null, libraryOwner = user) {
   if (id !== null && !/^[0-9a-f]{16}$/.test(id)) fail("not_found", "no such session");
   const which = id === null ? "" : " AND substr(token_hash, 1, 16) = ?";
   const args = id === null ? [user] : [user, id];
@@ -4089,7 +4089,7 @@ async function revokeSessions(env, user, id, current = null) {
     env.DB.prepare(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL${which}`).bind(t, ...args),
     env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'sessions_revoked', ?, ?)").bind(user, id === null ? `all ${rows.length}` : "one", t)
   ]);
-  await closeFeeds(env, user, rows.map((r) => sessionId(r.token_hash)));
+  await closeFeeds(env, libraryOwner, rows.map((r) => sessionId(r.token_hash)));
   return { revoked: rows.length, current: current !== null && rows.some((r) => r.token_hash === current) };
 }
 __name(revokeSessions, "revokeSessions");
@@ -4266,116 +4266,86 @@ __name(internalApi, "internalApi");
 // src/team.ts
 var list = /* @__PURE__ */ __name((s) => (s ?? "").split(",").map((d) => d.trim().toLowerCase().replace(/^@/, "")).filter(Boolean), "list");
 var address = /* @__PURE__ */ __name((s) => typeof s === "string" ? s.trim().toLowerCase() : "", "address");
+var COMPANY = "w_company";
+var companyName = /* @__PURE__ */ __name((env) => (env.WORKSPACE_NAME ?? "").trim().slice(0, 100), "companyName");
 function googleOf(env) {
   const domains = list(env.GOOGLE_DOMAINS), client_id = env.GOOGLE_DESKTOP_CLIENT_SECRET && env.GOOGLE_DESKTOP_CLIENT_ID || "";
   const web_client_id = env.PUBLIC_URL && env.GOOGLE_WEB_CLIENT_SECRET && env.GOOGLE_WEB_CLIENT_ID || void 0;
   return (client_id || web_client_id) && domains.length ? { google: { client_id, web_client_id, domains } } : {};
 }
 __name(googleOf, "googleOf");
+var hasTeam = /* @__PURE__ */ __name((env) => Boolean(companyName(env) || googleOf(env).google), "hasTeam");
+async function workspaceName(env) {
+  const fixed = companyName(env);
+  if (fixed) return fixed;
+  const g = googleOf(env).google;
+  if (!g) return void 0;
+  const row = await env.DB.prepare("SELECT name FROM workspaces ORDER BY id != ?, created_at LIMIT 1").bind(COMPANY).first().catch((e) => {
+    if (/no such table/i.test(String(e))) return null;
+    throw e;
+  });
+  return row?.name?.trim() || g.domains[0];
+}
+__name(workspaceName, "workspaceName");
 async function signIn2(env, req) {
   const g = googleOf(env).google;
   if (!g) return fail("not_found", "this server has no Google sign-in: connect with its key (POST /v1/auth/pair)");
   env.GOOGLE_CLIENT_IDS = [g.client_id, g.web_client_id].filter(Boolean).join(",");
   const admin = await owner(env);
-  return signInTeam(env, req, (id) => {
+  const r = await signInTeam(env, req, (id) => {
     if (!id.hd || !g.domains.includes(id.hd.toLowerCase())) return fail("forbidden", `only Google accounts of ${g.domains.join(", ")} may sign in here`);
-    return address(env.OWNER_EMAIL) && address(id.email) === address(env.OWNER_EMAIL) ? { ...admin, picture: null } : null;
+    return address(env.OWNER_EMAIL) && address(id.email) === address(env.OWNER_EMAIL) ? { ...admin, email: id.email, name: id.name || admin.name, picture: id.picture } : null;
   });
+  if (r.user.id === OWNER) await env.DB.prepare("UPDATE users SET email = ?, name = ?, picture = ? WHERE id = ?").bind(r.user.email, r.user.name, r.user.picture, OWNER).run();
+  return r;
 }
 __name(signIn2, "signIn");
-var MINE = "(SELECT workspace_id FROM workspace_members WHERE email = ? UNION SELECT id FROM workspaces WHERE everyone = 1)";
-var COMPANY = "w_company";
-var companyName = /* @__PURE__ */ __name((env) => (env.WORKSPACE_NAME ?? "").trim().slice(0, 100), "companyName");
-async function company(env) {
-  const name = companyName(env), t = now();
-  if (name) await env.DB.prepare("INSERT INTO workspaces (id, name, everyone, created_at, updated_at) VALUES (?, ?, 1, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, everyone = 1, updated_at = excluded.updated_at WHERE name != excluded.name OR everyone != 1").bind(COMPANY, name, t, t).run();
-}
-__name(company, "company");
 var FOLDERS = 200;
-async function roomIn(env, id, email) {
-  const found = typeof id === "string" && await env.DB.prepare(`SELECT (SELECT COUNT(*) FROM libraries WHERE workspace_id = w.id AND deleted_at IS NULL) AS n FROM workspaces w WHERE id = ?${email === null ? "" : ` AND id IN ${MINE}`}`).bind(id, ...email === null ? [] : [email]).first();
-  if (!found) return fail("not_found", "no such workspace");
-  if (found.n >= FOLDERS) fail("bad_request", `a workspace has at most ${FOLDERS} folders`);
+async function room(env) {
+  const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM libraries WHERE user_id = ? AND deleted_at IS NULL").bind(OWNER).first();
+  if ((r?.n ?? 0) >= FOLDERS) fail("bad_request", `a workspace has at most ${FOLDERS} folders`);
 }
-__name(roomIn, "roomIn");
-async function workspaces(env, email) {
-  await company(env);
-  const mine = email === null ? "" : ` WHERE id IN ${MINE}`, arg = email === null ? [] : [email];
-  const [ws, libs, people] = await env.DB.batch([
-    env.DB.prepare(`SELECT id, name, everyone FROM workspaces${mine} ORDER BY id != '${COMPANY}', created_at`).bind(...arg),
-    env.DB.prepare("SELECT id, workspace_id FROM libraries WHERE workspace_id IS NOT NULL AND deleted_at IS NULL ORDER BY created_at"),
-    env.DB.prepare("SELECT m.workspace_id, m.email, (SELECT u.name FROM users u WHERE lower(u.email) = m.email AND u.deleted_at IS NULL ORDER BY u.created_at DESC LIMIT 1) AS name FROM workspace_members m ORDER BY m.added_at, m.email")
+__name(room, "room");
+async function workspaces(env, role) {
+  const name = await workspaceName(env);
+  if (!name) return [];
+  const t = now();
+  await env.DB.prepare("INSERT INTO workspaces (id, name, everyone, created_at, updated_at) VALUES (?, ?, 1, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, everyone = 1, updated_at = excluded.updated_at WHERE name != excluded.name OR everyone != 1").bind(COMPANY, name, t, t).run();
+  const [libs, people] = await env.DB.batch([
+    env.DB.prepare("SELECT id FROM libraries WHERE user_id = ? AND deleted_at IS NULL AND enc = 'none' ORDER BY created_at").bind(OWNER),
+    env.DB.prepare("SELECT lower(email) AS email, name FROM users WHERE id != ? AND deleted_at IS NULL AND email != '' ORDER BY created_at").bind(OWNER)
   ]);
-  return ws.results.map((w) => ({
-    id: w.id,
-    name: w.name,
-    role: email === null ? "owner" : "member",
-    everyone: !!w.everyone,
-    libraries: libs.results.filter((l) => l.workspace_id === w.id).map((l) => l.id),
-    members: people.results.filter((m) => m.workspace_id === w.id).map((m) => ({ email: m.email, name: m.name ?? null }))
-  }));
+  return [{
+    id: COMPANY,
+    name,
+    role,
+    everyone: true,
+    libraries: libs.results.map((l) => l.id),
+    members: people.results.map((m) => ({ email: m.email, name: m.name ?? null }))
+  }];
 }
 __name(workspaces, "workspaces");
-async function recheck(env) {
-  const rows = (await env.DB.prepare("SELECT token_hash FROM sessions WHERE user_id != ? AND revoked_at IS NULL").bind(OWNER).all()).results;
-  if (rows.length) await closeFeeds(env, OWNER, rows.map((r) => sessionId(r.token_hash)));
-}
-__name(recheck, "recheck");
 var nameOf = /* @__PURE__ */ __name((n) => {
   const s = typeof n === "string" ? n.trim().slice(0, 100) : "";
   return s || fail("bad_request", "name");
 }, "nameOf");
-async function change(env, id, b) {
-  const t = now(), todo = [env.DB.prepare("UPDATE workspaces SET updated_at = ? WHERE id = ?").bind(t, id)];
-  if (b.name !== void 0) todo.push(env.DB.prepare("UPDATE workspaces SET name = ? WHERE id = ?").bind(nameOf(b.name), id));
-  if (b.everyone !== void 0) {
-    if (typeof b.everyone !== "boolean") fail("bad_request", "everyone");
-    todo.push(env.DB.prepare("UPDATE workspaces SET everyone = ? WHERE id = ?").bind(b.everyone ? 1 : 0, id));
-  }
-  if (b.libraries !== void 0) {
-    const ids = [...new Set(b.libraries)];
-    if (!Array.isArray(b.libraries) || ids.length > FOLDERS || !ids.every((l) => /^l_[a-z2-7]{10,40}$/.test(l))) fail("bad_request", "libraries");
-    todo.push(env.DB.prepare("UPDATE libraries SET workspace_id = NULL WHERE workspace_id = ?").bind(id));
-    for (const l of ids) todo.push(env.DB.prepare("UPDATE libraries SET workspace_id = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL").bind(id, l, OWNER));
-  }
-  if (b.members !== void 0) {
-    if (!Array.isArray(b.members)) fail("bad_request", "members");
-    const domains = list(env.GOOGLE_DOMAINS), who = [...new Set(b.members.map(address))];
-    if (who.length > 500) fail("bad_request", "a workspace has at most 500 people");
-    for (const e of who) if (e.length > 254 || !/^[^@\s]+@[^@\s]+$/.test(e) || !domains.includes(e.split("@")[1])) fail("bad_request", `${e || "an empty address"} can't sign in here: only Google accounts of ${domains.join(", ") || "a domain set in GOOGLE_DOMAINS"} can`);
-    todo.push(env.DB.prepare("DELETE FROM workspace_members WHERE workspace_id = ? AND email NOT IN (SELECT value FROM json_each(?))").bind(id, JSON.stringify(who)));
-    for (const e of who) todo.push(env.DB.prepare("INSERT OR IGNORE INTO workspace_members (workspace_id, email, added_at) VALUES (?, ?, ?)").bind(id, e, t));
-  }
-  todo.push(env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'workspace', ?, ?)").bind(OWNER, `${id} ${Object.keys(b).join(" ")}`.slice(0, 200), t));
-  await env.DB.batch(todo);
-  if (b.libraries !== void 0 || b.members !== void 0 || b.everyone !== void 0) await recheck(env);
-}
-__name(change, "change");
 async function ownerRoute(req, env, parts) {
   const m = req.method, id = parts[2];
   if (!id) {
-    if (m === "GET") return json({ workspaces: await workspaces(env, null) });
-    if (m !== "POST") return fail("not_found", "no such route");
-    const name = nameOf((await body(req))?.name), made2 = newId("w_"), t = now();
-    await env.DB.prepare("INSERT INTO workspaces (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)").bind(made2, name, t, t).run();
-    return json((await workspaces(env, null)).find((w) => w.id === made2), 201);
+    if (m === "GET") return json({ workspaces: await workspaces(env, "owner") });
+    if (m === "POST") fail("bad_request", "this server has one workspace");
+    return fail("not_found", "no such route");
   }
-  if (parts.length !== 3 || !await env.DB.prepare("SELECT 1 FROM workspaces WHERE id = ?").bind(id).first()) return fail("not_found", "no such workspace");
+  if (parts.length !== 3 || id !== COMPANY || !hasTeam(env)) return fail("not_found", "no such workspace");
   if (m === "PATCH") {
-    await change(env, id, await body(req) ?? {});
-    return json((await workspaces(env, null)).find((w) => w.id === id));
+    const b = await body(req) ?? {};
+    if (b.name !== void 0) {
+      const next = nameOf(b.name), t = now();
+      if (!companyName(env)) await env.DB.prepare("INSERT INTO workspaces (id, name, everyone, created_at, updated_at) VALUES (?, ?, 1, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, everyone = 1, updated_at = excluded.updated_at").bind(COMPANY, next, t, t).run();
+    }
+    return json((await workspaces(env, "owner"))[0]);
   }
-  if (m === "DELETE") {
-    if (id === COMPANY && companyName(env)) fail("bad_request", "this is the company's workspace: take WORKSPACE_NAME out of the server's settings first");
-    await env.DB.batch([
-      env.DB.prepare("UPDATE libraries SET workspace_id = NULL WHERE workspace_id = ?").bind(id),
-      env.DB.prepare("DELETE FROM workspace_members WHERE workspace_id = ?").bind(id),
-      env.DB.prepare("DELETE FROM workspaces WHERE id = ?").bind(id),
-      env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'workspace', ?, ?)").bind(OWNER, `${id} deleted`, now())
-    ]);
-    await recheck(env);
-    return json({});
-  }
+  if (m === "DELETE") fail("bad_request", "this server has one workspace");
   return fail("not_found", "no such route");
 }
 __name(ownerRoute, "ownerRoute");
@@ -4384,35 +4354,32 @@ async function memberRoute(req, env, who, parts, to) {
   const m = req.method, path = parts.slice(1).join("/");
   if (!await env.ACCOUNT.get(env.ACCOUNT.idFromName(who.user)).take("requests", 1, P.requests_per_minute, 6e4)) fail("rate_limited", "too many requests", { retry_after: 10 });
   const u = await env.DB.prepare("SELECT id, email, name, picture FROM users WHERE id = ?").bind(who.user).first();
-  const email = address(u?.email);
   if (m === "POST" && path === "auth/logout") {
-    await revokeSessions(env, who.user, sessionId(who.session));
+    await revokeSessions(env, who.user, sessionId(who.session), null, OWNER);
     return json({});
   }
   if (m === "GET" && path === "sessions") return json({ sessions: await sessionsOf(env, who.user, who.session) });
-  if (m === "DELETE" && parts[1] === "sessions" && parts.length <= 3 && !new URL(req.url).search) return json(await revokeSessions(env, who.user, parts[2] ?? null, who.session));
+  if (m === "DELETE" && parts[1] === "sessions" && parts.length <= 3 && !new URL(req.url).search) return json(await revokeSessions(env, who.user, parts[2] ?? null, who.session, OWNER));
   if (m === "GET" && path === "me") return json({ user: { id: u.id, email: u.email, name: u.name, picture: u.picture ?? null, plan: "member" }, usage: { current: 0, history: 0, quota: quota(env) }, limits: { max_file_bytes: P.max_file_bytes, max_files_per_library: P.max_files_per_library, upload_bytes_per_hour: P.upload_bytes_per_hour }, sign_ins: await signInsOf(env, who.user) });
-  if (m === "GET" && path === "workspaces") return json({ workspaces: await workspaces(env, email) });
-  const shared = `user_id = ? AND deleted_at IS NULL AND workspace_id IN ${MINE}`;
+  if (m === "GET" && path === "workspaces") return json({ workspaces: await workspaces(env, "member") });
+  const shared = "user_id = ? AND deleted_at IS NULL AND enc = 'none'";
   if (m === "GET" && path === "libraries") {
     if (new URL(req.url).searchParams.get("deleted") === "1") return json({ libraries: [] });
-    return json({ libraries: (await env.DB.prepare(`SELECT * FROM libraries WHERE ${shared} ORDER BY created_at`).bind(OWNER, email).all()).results.map(library) });
+    return json({ libraries: (await env.DB.prepare(`SELECT * FROM libraries WHERE ${shared} ORDER BY created_at`).bind(OWNER).all()).results.map((r) => library(r, COMPANY)) });
   }
   if (m === "POST" && path === "libraries") {
     const b = await body(req) ?? {};
-    if (b.workspace === void 0) fail("owner_only", "only the server's owner can make a folder outside a shared workspace");
-    await roomIn(env, b.workspace, email);
-    return to.create({ ...who, user: OWNER }, b);
+    if (b.enc !== void 0 && b.enc !== "none") fail("bad_request", "a shared folder isn't end-to-end encrypted");
+    if (b.workspace !== void 0 && b.workspace !== COMPANY) fail("not_found", "no such workspace");
+    await room(env);
+    return to.create({ ...who, user: OWNER }, { ...b, workspace: COMPANY });
   }
   if (parts[1] === "libraries" && parts[2]) {
-    if (!await env.DB.prepare(`SELECT 1 FROM libraries WHERE id = ? AND ${shared}`).bind(parts[2], OWNER, email).first()) fail("not_found", "no such library");
+    if (!await env.DB.prepare(`SELECT 1 FROM libraries WHERE id = ? AND ${shared}`).bind(parts[2], OWNER).first()) fail("not_found", "no such library");
     if (!IN_LIBRARY.has(`${m} ${parts.slice(3).join("/")}`)) fail("owner_only", "only the server's owner can do that to a shared folder");
     return to.library({ ...who, user: OWNER }, parts[2], parts.slice(3));
   }
-  if (parts[1] === "objects") {
-    if (!await env.DB.prepare(`SELECT 1 FROM libraries WHERE ${shared} LIMIT 1`).bind(OWNER, email).first()) fail("owner_only", "nothing is shared with you here");
-    return to.objects({ ...who, user: OWNER }, parts);
-  }
+  if (parts[1] === "objects") return to.objects({ ...who, user: OWNER }, parts);
   return fail("owner_only", "only the server's owner can do that");
 }
 __name(memberRoute, "memberRoute");
@@ -4547,7 +4514,8 @@ async function rotate(env, base) {
 }
 __name(rotate, "rotate");
 async function info(env) {
-  return { version: env.SERVER_VERSION ?? "dev", storage: storage(env), region: env.LOCATION_HINT || "auto", key: (await keyState(env)).state, quota: quota(env), ...googleOf(env) };
+  const workspace = await workspaceName(env);
+  return { version: env.SERVER_VERSION ?? "dev", storage: storage(env), region: env.LOCATION_HINT || "auto", key: (await keyState(env)).state, quota: quota(env), ...workspace ? { workspace } : {}, ...googleOf(env) };
 }
 __name(info, "info");
 var lastDue = 0;
@@ -6028,10 +5996,13 @@ async function newLibrary(env, who, b, seals) {
   if (b.enc !== void 0 && b.enc !== "none" && !sealed) fail("bad_request", "enc");
   if (sealed && (!e2ee(env) || !seals)) fail("upgrade_required", "end-to-end encryption isn't available here");
   if (sealed && await retired(env, who.user)) fail("upgrade_required", "update Quiet to keep syncing");
+  const teamSpace = selfhost(env) && hasTeam(env) ? COMPANY : void 0;
   if (b.workspace !== void 0) {
     if (sealed) fail("bad_request", "a shared folder isn't end-to-end encrypted");
-    await roomIn(env, b.workspace, null);
+    if (!teamSpace || b.workspace !== teamSpace) fail("not_found", "no such workspace");
+    await room(env);
   }
+  const workspace = sealed ? null : teamSpace ?? null;
   const name = sealed ? "" : typeof b.name === "string" ? b.name.trim().slice(0, 255) : "";
   if (!name && !sealed || !Number.isSafeInteger(b.format)) fail("bad_request", "name and format");
   if (sealed && b.meta !== void 0 && !(typeof b.meta === "string" && b.meta.length > 0 && b.meta.length <= 8192)) fail("bad_request", "meta");
@@ -6039,9 +6010,9 @@ async function newLibrary(env, who, b, seals) {
   if (b.format > P.format) fail("upgrade_required", "the folder's format is newer than the service's");
   const id = newId("l_"), t = now();
   const enc3 = sealed ? "x1" : "none", meta = sealed ? b.meta ?? null : null;
-  await env.DB.prepare("INSERT INTO libraries (id, user_id, name, format, enc, meta, workspace_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").bind(id, who.user, name, b.format, enc3, meta, b.workspace ?? null, t, t).run();
+  await env.DB.prepare("INSERT INTO libraries (id, user_id, name, format, enc, meta, workspace_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").bind(id, who.user, name, b.format, enc3, meta, workspace, t, t).run();
   if (libKeys.length) await putLibraryKeys(env, id, libKeys);
-  return json(library({ id, name, format: b.format, enc: enc3, meta, head: null, created_at: t, updated_at: t, bytes: 0, files: 0 }), 201);
+  return json(library({ id, name, format: b.format, enc: enc3, meta, workspace_id: workspace, head: null, created_at: t, updated_at: t, bytes: 0, files: 0 }), 201);
 }
 __name(newLibrary, "newLibrary");
 async function route(req, env, ctx, first) {
@@ -6089,7 +6060,7 @@ async function route(req, env, ctx, first) {
   if (is("GET", "v1", "me", "export", "*")) return json(await exportStatus(env, who.user, parts[3]));
   if (is("GET", "v1", "libraries")) {
     if (url.searchParams.get("deleted") === "1") return json({ libraries: await deletedLibraries(env, who.user) });
-    return json({ libraries: await libraries(env, who.user) });
+    return json({ libraries: await libraries(env, who.user, selfhost(env) && hasTeam(env) ? COMPANY : void 0) });
   }
   if (is("POST", "v1", "libraries")) return newLibrary(env, who, await body(req), seals);
   if (is("POST", "v1", "libraries", "*", "undelete")) return json(await undeleteLibrary(env, who.user, parts[2]));

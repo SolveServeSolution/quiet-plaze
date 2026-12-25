@@ -133,7 +133,13 @@ async function newLibrary(env: Env, who: Who, b: NewLibrary, seals: boolean): Pr
   if (b.enc !== undefined && b.enc !== "none" && !sealed) fail("bad_request", "enc");
   if (sealed && (!e2ee(env) || !seals)) fail("upgrade_required", "end-to-end encryption isn't available here");
   if (sealed && await ops.retired(env, who.user)) fail("upgrade_required", "update Quiet to keep syncing");
-  if (b.workspace !== undefined) { if (sealed) fail("bad_request", "a shared folder isn't end-to-end encrypted"); await team.roomIn(env, b.workspace, null); }
+  const teamSpace = self.selfhost(env) && team.hasTeam(env) ? team.COMPANY : undefined;
+  if (b.workspace !== undefined) {
+    if (sealed) fail("bad_request", "a shared folder isn't end-to-end encrypted");
+    if (!teamSpace || b.workspace !== teamSpace) fail("not_found", "no such workspace");
+    await team.room(env);
+  }
+  const workspace = sealed ? null : (teamSpace ?? null);
   const name = sealed ? "" : typeof b.name === "string" ? b.name.trim().slice(0, 255) : "";
   if ((!name && !sealed) || !Number.isSafeInteger(b.format)) fail("bad_request", "name and format");
   // Its key and meta are bound to its id: a device makes the library, then puts them (PUT keys, PATCH meta).
@@ -142,9 +148,9 @@ async function newLibrary(env: Env, who: Who, b: NewLibrary, seals: boolean): Pr
   if (b.format > P.format) fail("upgrade_required", "the folder's format is newer than the service's");
   const id = newId("l_"), t = now();
   const enc = sealed ? "x1" : "none", meta = sealed ? b.meta ?? null : null;
-  await env.DB.prepare("INSERT INTO libraries (id, user_id, name, format, enc, meta, workspace_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").bind(id, who.user, name, b.format, enc, meta, b.workspace ?? null, t, t).run();
+  await env.DB.prepare("INSERT INTO libraries (id, user_id, name, format, enc, meta, workspace_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").bind(id, who.user, name, b.format, enc, meta, workspace, t, t).run();
   if (libKeys.length) await keys.putLibraryKeys(env, id, libKeys);
-  return json(ops.library({ id, name, format: b.format, enc, meta, head: null, created_at: t, updated_at: t, bytes: 0, files: 0 }), 201);
+  return json(ops.library({ id, name, format: b.format, enc, meta, workspace_id: workspace, head: null, created_at: t, updated_at: t, bytes: 0, files: 0 }), 201);
 }
 
 /** `first`: a self-hosted server's say, once it is known who asks: its answer, or null for the service's own routes. */
@@ -201,7 +207,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, first?: (who
 
   if (is("GET", "v1", "libraries")) {
     if (url.searchParams.get("deleted") === "1") return json({ libraries: await ops.deletedLibraries(env, who.user) });
-    return json({ libraries: await ops.libraries(env, who.user) });
+    return json({ libraries: await ops.libraries(env, who.user, self.selfhost(env) && team.hasTeam(env) ? team.COMPANY : undefined) });
   }
   if (is("POST", "v1", "libraries")) return newLibrary(env, who, await body<NewLibrary>(req), seals);
   if (is("POST", "v1", "libraries", "*", "undelete")) return json(await ops.undeleteLibrary(env, who.user, parts[2]));

@@ -55,16 +55,17 @@ impl Workspace {
         self.settle_sidebar_drop(cx);
         crate::devtools::rows_begin(window);
 
-        // Not in a phone's drawer: folders aren't added there. Nor on a server's own site by a member outside the workspaces they are in.
-        let add = (!self.drawer(window) && (!cfg!(target_family = "wasm") || crate::cloud::ui::shared::may_add(crate::cloud::Cloud::status(cx), &self.store.space())) && !crate::cloud::sync_first()).then(|| crate::ui::header_icon("section-add", "folder-plus").tip(if cfg!(target_family = "wasm") { crate::l10n::tr("新建文件夹", "New Folder") } else { crate::l10n::tr("添加文件夹", "Add Folder") }, Some(crate::shortcuts::hint("workspace::OpenFolder", "⌘ + ⇧ + O")))
+        // Not in a phone's drawer: folders aren't added there. On a server's own site they are 合集, added at their heading below.
+        let own = crate::platform::own_site();
+        let add = (!own && !self.drawer(window) && !crate::cloud::sync_first()).then(|| crate::ui::header_icon("section-add", "folder-plus").tip(if cfg!(target_family = "wasm") { crate::l10n::tr("新建文件夹", "New Folder") } else { crate::l10n::tr("添加文件夹", "Add Folder") }, Some(crate::shortcuts::hint("workspace::OpenFolder", "⌘ + ⇧ + O")))
             .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.open_folder_dialog(window, cx))));
         // 排序 beside it: the global order (显示 › 排序 on a top-level folder's page, one setting). Not in a phone's drawer.
         let sort = (!self.drawer(window)).then(|| self.sidebar_sort_button(cx));
         let header = self.sidebar_header(Some(div().flex().items_center().gap(px(crate::design::HEADER_ACTIONS_GAP)).children(sort).children(add)), cx);
 
         // The workspace this window shows, opening their menu.
-        let nav = div().flex_none().children(self.store.keeps_spaces()
-            .then(|| crate::spaces::switcher(&self.space_row(), self.space_menu.as_ref().is_some_and(|m| m.folder.is_none()), &self.more_bounds, &self.spaces_to(cx))));
+        let nav = div().flex_none().children(self.top_space(cx)
+            .map(|at| crate::spaces::switcher(&at, self.space_menu.as_ref().is_some_and(|m| m.folder.is_none()), &self.more_bounds, &self.spaces_to(cx))));
 
         // 置顶 and 我的文档's heading stand still above the list, as 我的文档's own header (the
         // maintainer, 2026-11-25): the rows scroll under it, and so does the scrollbar's track.
@@ -102,7 +103,14 @@ impl Workspace {
         // Every top-level folder a group heading under 我的文档; none: a way to open one.
         // of the tree there; none, a way to open one.
         let tops = self.store.shown_tops();
-        if tops.is_empty() {
+        if own && !self.batch.read(cx).on() {
+            fixed = fixed.child(self.sidebar_section(1, crate::l10n::tr("合集", "Collections"), cx).child(div().flex_1())
+                .child(Button::ghost("section-add").sized(ButtonSize::Xs).on_wash().icon("plus").mr(px(4.))
+                    .tip(crate::l10n::tr("新建合集", "New Collection"), Some(crate::shortcuts::hint("workspace::OpenFolder", "⌘ + ⇧ + O")))
+                    .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.open_folder_dialog(window, cx)))));
+        }
+        if own && self.sidebar.read(cx).folded[1] && !self.batch.read(cx).on() {
+        } else if tops.is_empty() {
             list = list.child(self.empty_sidebar(cx));
         } else {
             // No 我的文档 heading: the first folder's heading is the sidebar's first row, right under
@@ -171,7 +179,7 @@ impl Workspace {
     }
 
     /// What the sidebar's foot asks.
-    fn foot_act(&mut self, a: FootAct, cx: &mut Context<Self>) {
+    pub(super) fn foot_act(&mut self, a: FootAct, cx: &mut Context<Self>) {
         match a {
             FootAct::Settings => self.show_view(View::Settings, cx),
             FootAct::Account(at) => { self.account_menu = at; cx.notify(); }
@@ -353,7 +361,9 @@ impl Workspace {
         let folder = e.meta.folder.is_some() && note.is_none();
         // A top-level folder's row is a group heading (VS Code's roots of a multi-folder workspace):
         // no folder glyph, its chevron always shown, its name as the sidebar's headings are set.
-        let heading = key == "doc" && crate::shared_store::top_of_row(&e.id).is_some();
+        // On a server's own site it is a 合集, a row with its icon under their heading.
+        let collection = key == "doc" && crate::shared_store::is_collection(&e.id);
+        let heading = key == "doc" && !collection && crate::shared_store::top_of_row(&e.id).is_some();
         let lib_batch = self.batch.read(cx).on() && key == "doc";
         let float = key == "doc" && !lib_batch && self.rename.as_ref().is_none_or(|r| r.id != e.id);
         let menu_open = self.row_menu.as_ref().is_some_and(|m| m.id == e.id && !m.batch && m.from.as_deref().is_some_and(|f| f.starts_with("sidebar:"))) || (folder && self.create.read(cx).open.as_ref().is_some_and(|(p, _, _)| p.as_deref() == Some(e.id.as_str())));
@@ -428,6 +438,8 @@ impl Workspace {
         // where 我的文档's does, left of every row's icon, with a small chevron right after it
         // that only folds (the name opens the folder's page).
         if heading && crate::cloud::Cloud::is_fake(cx) { crate::cloud::Cloud::lend_fake(&self.store.top_folders(), cx) }
+        // (its sync's mark, only when it wants a look)
+        let mark = collection.then(|| crate::shared_store::top_of_row(&e.id)).flatten().and_then(|k| crate::cloud::ui::sidebar::mark_of(k, self.window, cx)).map(|m| div().flex_none().mr(px(give)).child(m));
         let title = if heading && self.rename.as_ref().is_none_or(|r| r.id != e.id) {
             let open = self.sidebar.read(cx).expanded.contains(&e.id);
             // cloud sync: the name says where the folder's sync stands; a mark after the chevron only when it wants a look
@@ -517,8 +529,8 @@ impl Workspace {
                         let o = if drop_target || !toggle { 0. } else if key == "doc" { self.sidebar.read(cx).drag.open_icon(&e.id, open) } else if open { 1. } else { 0. };
                         let face = |name: &'static str, a: f32| div().absolute().inset_0().flex().items_center().justify_center().opacity((1. - chevron) * a)
                             .child(icon(name, ROW_ICON, Theme::icon()).with_transformation(Transformation::scale(size(s, s))));
-                        d.when(o < 0.995, |d| d.child(face(if drop_target { "folder-input" } else { "folder" }, 1. - o)))
-                            .when(o > 0.005, |d| d.child(face("folder-open", o)))
+                        d.when(o < 0.995, |d| d.child(face(if drop_target { "folder-input" } else { crate::shared_store::folder_glyph(&e.id) }, 1. - o)))
+                            .when(o > 0.005, |d| d.child(face(if collection { "collection" } else { "folder-open" }, o)))
                         .when(chevron > 0.005, |d| d.child(div().absolute().inset_0().flex().items_center().justify_center().opacity(chevron)
                             .child(icon("disclosure", ROW_ICON, Theme::icon())
                                 .with_transformation(Transformation::rotate(radians(if open { std::f32::consts::FRAC_PI_2 } else { 0. }))))))
@@ -540,6 +552,7 @@ impl Workspace {
                 })
             }))
             .child(title)
+            .children(mark)
             // edits from another device wait for a pick here (设置 › 同步 › 待确认的改动): the sync status's warning dot
             // on the folders on the way too, and the top-level folder's heading, so one deep in a folded folder shows
             .children((crate::cloud::Cloud::any_conflict(cx) && if heading { crate::shared_store::top_of_row(&e.id).and_then(|k| self.store.top_path(k)).is_some_and(|d| crate::cloud::Cloud::conflict_under(&d, cx)) }

@@ -157,8 +157,6 @@ pub fn act(act: Act, window: &mut Window, cx: &mut App) {
         Act::SaveLink(_) => {}
         Act::PairDevice => Cloud::pair_device(cx),
         Act::GoogleHere(base) => Cloud::google_here(&base, cx),
-        Act::Share(id) => ask_window(window, Ask::Share(id), cx),
-        Act::Unshare(id, name) => ask_window(window, Ask::Confirm(Confirm::Unshare(id, name)), cx),
         Act::OpenShared(id) => {
             let s = Cloud::status(cx);
             if let Some(w) = s.workspaces.iter().find(|w| w.id == id) {

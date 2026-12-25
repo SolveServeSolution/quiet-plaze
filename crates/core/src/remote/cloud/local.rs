@@ -841,18 +841,8 @@ impl Api {
     /// Ends the sessions of the device with this id on the end-to-end device log (removed there).
     pub fn revoke_device(&self, device: &str) -> Result<api::Revoked> { self.call("DELETE", &format!("/v1/sessions?device={device}"), None) }
     pub fn libraries(&self) -> Result<Vec<Library>> { self.call::<Libraries>("GET", "/v1/libraries", None).map(|l| l.libraries) }
-    /// The workspaces shared here: the owner's all, a member's own (cloud-teams.md).
+    /// The server's one workspace (cloud-teams.md); none on a server only its key opens.
     pub fn workspaces(&self) -> Result<Vec<api::Workspace>> { self.call::<api::Workspaces>("GET", "/v1/workspaces", None).map(|w| w.workspaces) }
-    /// The owner's: workspace `id` made what `c` says; None: a new one.
-    pub fn share(&self, id: Option<&str>, c: &api::ChangeWorkspace) -> Result<api::Workspace> {
-        let new = match id { Some(_) => None, None => Some(self.call::<api::Workspace>("POST", "/v1/workspaces", Some(serde_json::json!({ "name": c.name })))?) };
-        let id = id.or(new.as_ref().map(|w| w.id.as_str())).expect("one of the two");
-        let r = self.call("PATCH", &format!("/v1/workspaces/{id}"), Some(serde_json::to_value(c).expect("encodes")));
-        // refused (an address of another company): the one just made for it goes too
-        if r.is_err() && new.is_some() { let _ = self.unshare(id); }
-        r
-    }
-    pub fn unshare(&self, id: &str) -> Result<()> { self.call::<serde_json::Value>("DELETE", &format!("/v1/workspaces/{id}"), None).map(|_| ()) }
     pub fn create(&self, name: &str) -> Result<Library> { self.call("POST", "/v1/libraries", Some(serde_json::to_value(NewLibrary { name: name.into(), format: api::FORMAT, ..Default::default() }).expect("encodes"))) }
     pub fn remove(&self, id: &str) -> Result<()> { self.call::<serde_json::Value>("DELETE", &format!("/v1/libraries/{id}"), None).map(|_| ()) }
     /// The library's name, on every device that names its folder after it (the web, a phone's first download).

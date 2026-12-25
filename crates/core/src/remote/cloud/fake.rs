@@ -270,7 +270,7 @@ impl Inner {
         let m = req.method.as_str();
         let own = self.key.is_some();
         if parts == ["v1", "status"] {
-            let server = own.then(|| api::ServerInfo { version: "fake".into(), storage: "do".into(), region: "auto".into(), key: "set".into(), quota: self.quota, google: None });
+            let server = own.then(|| api::ServerInfo { version: "fake".into(), storage: "do".into(), region: "auto".into(), key: "set".into(), quota: self.quota, workspace: None, google: None });
             return ok(&api::Status { ok: true, protocol: api::PROTOCOL, min_protocol: 1, min_app: None, message: None, mode: own.then(|| "selfhost".into()), server, e2ee: self.e2ee.clone() });
         }
         match header(req, api::H_PROTOCOL).and_then(|v| v.parse::<u32>().ok()) {

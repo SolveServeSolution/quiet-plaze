@@ -78,14 +78,17 @@ impl EventEmitter<CreateAsk> for CreateMenu {}
 
 /// The kinds the 新建 menu makes, in order: id, illustration, label, what it makes.
 fn create_list() -> Vec<(&'static str, &'static str, &'static str, Make)> {
-    vec![
+    let mut kinds = vec![
         ("create-document", "doc", tr("文档", "Document"), Make::Doc),
         ("create-markdown", "markdown", "Markdown", Make::Markdown),
         // 数据库 above 画板 (the maintainer, 2026-11-25: the more finished of the two first).
         ("create-table", "datatable", crate::l10n::text("数据库"), Make::Table),
         ("create-board", "board", crate::l10n::text("画板"), Make::Board),
         ("create-folder", "folder", tr("文件夹", "Folder"), Make::Folder),
-    ]
+    ];
+    // A 合集 holds pages, and pages hold pages: no folders to make in it.
+    if crate::platform::own_site() { kinds.pop(); }
+    kinds
 }
 
 impl CreateMenu {

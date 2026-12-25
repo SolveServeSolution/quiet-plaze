@@ -99,7 +99,7 @@ pub(crate) fn menu(m: Menu, on_move: impl Fn(&MouseMoveEvent, &mut Window, &mut 
         // default made 文档 here before, a report from 小红书, 2026-12-03).
         menu = menu.when(create, |menu| menu
             .child(row("rr-new-doc", "doc", tr("新建文档", "New document")).on_click(ask(to, Act::NewDoc(id.clone()))))
-            .child(row("rr-new-folder", "folder", tr("新建文件夹", "New folder")).on_click(ask(to, Act::NewFolder(id.clone())))))
+            .when(!crate::platform::own_site(), |m| m.child(row("rr-new-folder", "folder", tr("新建文件夹", "New folder")).on_click(ask(to, Act::NewFolder(id.clone()))))))
             // 批量管理 lives here, one top-level folder at a time: its rows check, the others don't.
             .child(row("rr-batch", "batch", crate::l10n::text("批量管理")).on_click(ask(to, Act::Batch { row: id.clone(), top: (!page).then(|| key.clone()) })))
             // every folder open in it folds, at once; the top-level folder itself stays open
@@ -139,6 +139,11 @@ pub(crate) fn menu(m: Menu, on_move: impl Fn(&MouseMoveEvent, &mut Window, &mut 
     deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(crate::design::menu::margin()).child(menu.fit(crate::design::room(pos, corner)))).with_priority(crate::design::layer::MENU).into_any_element()
 }
 
+fn nothing_open() -> &'static str {
+    if crate::platform::own_site() { tr("还没有合集。建一个来放文档。", "No collections yet. Make one to hold your documents.") }
+    else { tr("还没有打开任何文件夹。笔记就是文件夹里的文件。", "No folder is open yet. Your notes are the files in a folder.") }
+}
+
 /// The sidebar with no top-level folder open: a way to open one (a new one is made in the open
 /// panel). `cloud`: a phone's note, its folders coming from the account (none: a computer's). `waiting`: what a
 /// member on a server's own site waits for (the folders there are its owner's to make).
@@ -153,7 +158,7 @@ pub(crate) fn empty_sidebar(cloud: Option<&'static str>, waiting: Option<String>
     }
     if let Some(s) = waiting { return div().px(px(4.)).pt(px(12.)).child(note(s.into())) }
     div().flex().flex_col().gap(px(2.)).px(px(4.)).pt(px(12.))
-        .child(note(tr("还没有打开任何文件夹。笔记就是文件夹里的文件。", "No folder is open yet. Your notes are the files in a folder.").into()))
+        .child(note(nothing_open().into()))
         .child(button("empty-open", crate::local_folders::add_folder_label()).on_click(ask(to, Act::AddFolder)))
 }
 
@@ -162,7 +167,7 @@ pub(crate) fn empty_main(waiting: Option<String>, to: &OnAct) -> Div {
     let make = waiting.is_none();
     div().flex_1().flex().flex_col().items_center().justify_center().pb(px(64.)).px(px(16.))
         .child(img(crate::trash::illus_for("illus/empty-list.svg")).size(px(120.)))
-        .child(div().mt(px(16.)).text_size(px(13.)).line_height(px(20.)).text_center().text_color(Theme::text_caption()).child(waiting.unwrap_or_else(|| tr("还没有打开任何文件夹。笔记就是文件夹里的文件。", "No folder is open yet. Your notes are the files in a folder.").into())))
+        .child(div().mt(px(16.)).text_size(px(13.)).line_height(px(20.)).text_center().text_color(Theme::text_caption()).child(waiting.unwrap_or_else(|| nothing_open().into())))
         .when(make, |d| d.child(div().mt(px(20.)).flex().gap(px(8.))
             .child(crate::design::Button::primary("empty-main-open").label(crate::local_folders::add_folder_label()).on_click(ask(to, Act::AddFolder)))))
 }

@@ -129,10 +129,6 @@ pub enum Act {
     PairDevice,
     /// Sign in to the company's server at this address with Google.
     GoogleHere(String),
-    /// The dialog of a shared workspace (its id), or a new one's.
-    Share(Option<String>),
-    /// Ask, then stop sharing a workspace (id, name).
-    Unshare(String, String),
     /// A workspace shared with this person, as a workspace here: its folders come down (id).
     OpenShared(String),
     /// Ask, then make a new server key.

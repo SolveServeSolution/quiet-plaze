@@ -4,6 +4,7 @@
 //! grouped in too, from the window's side (`crate::spaces` draws them).
 use crate::app::{Workspace, Win}; use crate::shell::{RowMenu, View};
 use crate::quick_note::Frame;
+use crate::sidebar_tree::footer::FootAct;
 use crate::spaces::{Act as SpaceAct, Ask, Edit, Menu as SpaceMenu, Pick, Row, SLOT, chip_count};
 use crate::l10n::tr;
 use crate::ui::ToastKind;
@@ -48,8 +49,7 @@ impl Workspace {
         self.row_menu = None;
         if self.still_loading(cx) { return }
         // The web has no folders to pick: 新建文件夹, named in a dialog (`crate::cloud::web::new_folder`).
-        // Not on a server's own site for a member outside the workspaces they are in.
-        if cfg!(target_family = "wasm") { return if crate::cloud::ui::shared::may_add(crate::cloud::Cloud::status(cx), &self.store.space()) { self.new_folder_dialog(window, cx) } else { cx.notify() } }
+        if cfg!(target_family = "wasm") { return self.new_folder_dialog(window, cx) }
         let paths = pick(cx);
         cx.spawn_in(window, async move |this, cx| {
             let Some(paths) = paths.await else { return };
@@ -85,7 +85,7 @@ impl Workspace {
 
     /// The web's 新建文件夹: its name asked for in the confirmation dialog (↩ makes it, Esc cancels).
     fn new_folder_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let field = cx.new(|cx| crate::design::Input::new(tr("文件夹名称", "Folder name"), window, cx));
+        let field = cx.new(|cx| crate::design::Input::new(if crate::platform::own_site() { tr("合集名称", "Collection name") } else { tr("文件夹名称", "Folder name") }, window, cx));
         cx.subscribe_in(&field, window, |w, _, ev: &crate::input::TextFieldEvent, window, cx| match ev {
             crate::input::TextFieldEvent::Submit => w.confirm_ok(window, cx),
             crate::input::TextFieldEvent::Cancel => w.dismiss_confirm(cx),
@@ -98,7 +98,7 @@ impl Workspace {
     /// The dialog's 新建: a folder in the cloud, or of this browser when signed out (the web only).
     pub(crate) fn make_top_folder(&mut self, name: &str) {
         #[cfg(target_family = "wasm")]
-        crate::cloud::web::new_folder(name, self.store.space());
+        crate::cloud::web::new_folder(name);
         #[cfg(not(target_family = "wasm"))]
         let _ = name;
     }
@@ -377,7 +377,7 @@ impl Workspace {
             copy: if missing { vec![] } else { crate::copy_path::items(&m.id, false, self.closes_row_menu(cx)) },
             lock: crate::lock_ui::lock_row("rr-lock", &m.id, &self.store, self.window),
             cloud,
-            spaces: self.store.keeps_spaces() && !cfg!(target_family = "wasm"), elsewhere: self.store.held_elsewhere(key),
+            spaces: self.store.keeps_spaces(), elsewhere: self.store.held_elsewhere(key),
             rule: !missing && cx.try_global::<crate::cloud::Cloud>().is_some(),
             held: crate::cloud::sync_first() && cx.try_global::<crate::cloud::Cloud>().is_some_and(|_| crate::cloud::Cloud::folder(key, cx).is_some()),
             pos: m.pos, corner: m.corner,
@@ -395,11 +395,11 @@ impl Workspace {
             if s.usage.is_some() && s.elsewhere.is_empty() { tr("新建一个文件夹开始写。它会同步到云端，在电脑上的 Quiet 里也能打开。", "Make a folder to start writing. It syncs to the cloud, and opens in Quiet on your computer too.") }
             else { tr("你的文件夹会自动同步到这台设备，到了就出现在这里。", "Your folders sync to this device by themselves and show up here once they arrive.") }
         });
-        crate::folder_tops::empty_sidebar(cloud, crate::cloud::ui::shared::waiting(crate::cloud::Cloud::status(cx), &self.store.space()), &self.tops_to(cx))
+        crate::folder_tops::empty_sidebar(cloud, crate::cloud::ui::shared::waiting(crate::cloud::Cloud::status(cx)), &self.tops_to(cx))
     }
 
     /// The main area with no top-level folder open (`folder_tops::empty_main`).
-    pub(crate) fn empty_main(&self, cx: &mut Context<Self>) -> Div { crate::folder_tops::empty_main(crate::cloud::ui::shared::waiting(crate::cloud::Cloud::status(cx), &self.store.space()), &self.tops_to(cx)) }
+    pub(crate) fn empty_main(&self, cx: &mut Context<Self>) -> Div { crate::folder_tops::empty_main(crate::cloud::ui::shared::waiting(crate::cloud::Cloud::status(cx)), &self.tops_to(cx)) }
 
     /// Where the top-level folders' rows ask (`folder_tops::Act`).
     fn tops_to(&self, cx: &Context<Self>) -> crate::folder_tops::OnAct {
@@ -480,7 +480,13 @@ impl Workspace {
     fn space_rows(&self) -> Vec<Row> { let here = self.store.space(); self.store.spaces().iter().map(|s| Row::of(s, &here)).collect() }
 
     /// The workspace this window shows.
-    pub(crate) fn space_row(&self) -> Row { let s = self.store.session(); Row::of(&s, &s.id) }
+    fn space_row(&self) -> Row { let s = self.store.session(); Row::of(&s, &s.id) }
+
+    /// The sidebar's top row: that one, or on a server's own site the server's (none on one that only its key opens).
+    pub(crate) fn top_space(&self, cx: &App) -> Option<Row> {
+        if crate::platform::own_site() { return crate::cloud::Cloud::status(cx).server.as_ref()?.info.as_ref()?.workspace.clone().map(Row::server) }
+        self.store.keeps_spaces().then(|| self.space_row())
+    }
 
     pub(crate) fn spaces_to(&self, cx: &Context<Self>) -> crate::spaces::OnAct {
         let ws = cx.entity().downgrade();
@@ -489,6 +495,7 @@ impl Workspace {
 
     pub(crate) fn render_space_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let m = self.space_menu.as_ref()?;
+        if crate::platform::own_site() { return Some(crate::spaces::server_menu(m, &self.spaces_to(cx))) }
         let mut rows = self.space_rows();
         if let Some(f) = &m.folder {
             let spaces = self.store.spaces();
@@ -497,17 +504,15 @@ impl Workspace {
             let n = rows.iter().filter(|r| r.holds).count();
             for r in &mut rows { r.only = r.holds && n == 1; }
         }
-        // On a server's own site they are the server's, its owner's to make and change; on a computer its shared
-        // ones not opened here yet are listed too (by name, as `open_shared` finds them).
-        let (status, web) = (crate::cloud::Cloud::status(cx), cfg!(target_family = "wasm"));
-        let shared: Vec<_> = if web || m.folder.is_some() { vec![] } else { status.workspaces.iter().filter(|w| !rows.iter().any(|r| r.name == w.name)).map(|w| (w.id.clone(), w.name.clone())).collect() };
-        let may = if web { (!status.member, !status.member && !self.store.session().name.is_empty()) } else { (true, true) };
-        Some(crate::spaces::menu(m, &rows, &shared, may, &self.spaces_to(cx)))
+        // A server's shared one not opened here yet is listed too (by name, as `open_shared` finds it).
+        let status = crate::cloud::Cloud::status(cx);
+        let shared: Vec<_> = if m.folder.is_some() { vec![] } else { status.workspaces.iter().filter(|w| !rows.iter().any(|r| r.name == w.name)).map(|w| (w.id.clone(), w.name.clone())).collect() };
+        Some(crate::spaces::menu(m, &rows, &shared, &self.spaces_to(cx)))
     }
 
     /// 切换工作区: the menu under the sidebar's row, or by the window's corner with the sidebar shut.
     pub(crate) fn open_space_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.space_menu.take().is_some() || !self.store.keeps_spaces() || self.layer_open(window) { return cx.notify() }
+        if self.space_menu.take().is_some() || self.top_space(cx).is_none() || self.layer_open(window) { return cx.notify() }
         crate::design::menu::set_viewport(window);
         let row = self.more_bounds.borrow().get(SLOT).copied().filter(|_| self.sidebar_open && !self.sidebar_auto_hidden && !self.focus_mode.on());
         let (pos, corner) = crate::design::hang(row.unwrap_or(Bounds::new(point(px(14.), px(44.)), size(px(0.), px(0.)))), crate::design::Align::Start, None);
@@ -532,12 +537,8 @@ impl Workspace {
             SpaceAct::Go(id) => { self.space_menu = None; self.switch_space(&id, window, cx) }
             SpaceAct::Window(id) => { self.space_menu = None; self.show_space_window(id, window, cx) }
             SpaceAct::Shared(id) => { self.space_menu = None; crate::cloud::ui::act::act(crate::cloud::ui::Act::OpenShared(id), window, cx) }
-            // a server's own site: that server's (`cloud::ui::shared`)
-            SpaceAct::New(_) | SpaceAct::Edit if cfg!(target_family = "wasm") => {
-                self.space_menu = None;
-                let id = matches!(a, SpaceAct::Edit).then(|| self.store.space());
-                cx.defer(move |cx| { crate::cloud::ask(crate::cloud::Ask::Share(id), cx); });
-            }
+            SpaceAct::Settings => { self.space_menu = None; self.foot_act(FootAct::MenuSettings, cx) }
+            SpaceAct::SignOut => { self.space_menu = None; self.foot_act(FootAct::SignOut, cx) }
             SpaceAct::New(folder) => self.edit_space(None, folder, window, cx),
             SpaceAct::Edit => { let at = self.space_row(); self.edit_space(Some(at), None, window, cx) }
             // out of the one shown here: what is open from it is saved and closed first
@@ -588,21 +589,6 @@ impl Workspace {
             self.switch_space(&id, window, cx);
         }
         for (lib, name) in missing { let into = crate::cloud::default_place(&name, cx); crate::cloud::Cloud::download(&lib, into, cx) }
-    }
-
-    /// On a server's own site: the workspaces as the server has them now (`Spaces::follow`), then `front` in
-    /// front (one just made). What is open from a folder that goes to another workspace is saved first.
-    pub(crate) fn follow_spaces(&mut self, shared: Vec<(String, String, Vec<String>)>, personal: bool, front: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self.store.open_keys();
-        if !self.store.with_spaces(|s| s.follows(&shared, personal, &open)) {
-            let again = (shared.clone(), front.clone());
-            if !self.save_before(cx, move |w, window, cx| w.follow_spaces(again.0, personal, again.1, window, cx)) { return }
-            let here = self.store.space();
-            let r = self.store.change_spaces(|s| { s.follow(&shared, personal, &open); (s.active().to_string(), s.get(&here).is_none()) });
-            let Some((active, gone)) = self.spaces_said(r, cx) else { return };
-            if gone { self.leave_space(window, cx); self.show_space(Some(&active), window, cx) } else { self.tops_changed(cx) }
-        }
-        if let Some(id) = front { self.switch_space(&id, window, cx) }
     }
 
     /// What the dialog asks.

@@ -1,6 +1,6 @@
 # Quiet's sync server with Docker
 
-The same server as [the Cloudflare one](README.md), on a machine of your own: a VPS or a computer in the office. Files, history and the database stay on its disk. Good for one person's devices, and for a small company that signs in with Google and shares workspaces.
+The same server as [the Cloudflare one](README.md), on a machine of your own: a VPS or a computer in the office. Files, history and the database stay on its disk. Good for one person's devices, and for a small company that signs in with Google and shares one workspace.
 
 You need a machine with Docker Compose that stays on, a domain name pointing at it, and ports 80 and 443 reachable (Caddy gets the HTTPS certificate by itself). Quiet only connects over HTTPS.
 
@@ -44,10 +44,11 @@ The server's address is also Quiet in the browser: open `https://<QUIET_DOMAIN>`
 
 Signed out, it is a sign-in page and nothing else.
 
-- **The owner:** Sign in with Google as `OWNER_EMAIL`, or choose Sign in with the server’s key and paste `QUIET_KEY`.
-- **Members:** Sign in with Google, once the web client [below](#google-sign-in) is set up. The workspaces they are in are in the menu at the top of the sidebar, their folders below it; those shared later appear by themselves. A top-level folder made with a shared workspace in front belongs to it: anyone in it can make one; renaming and deleting them is the owner's.
+- **The owner:** Sign in with Google as `OWNER_EMAIL`, or choose Sign in with the server’s key and paste `QUIET_KEY`. Signed in with Google, the server goes by that name and picture; by the key alone, by its address.
+- **Members:** Sign in with Google, once the web client [below](#google-sign-in) is set up. The server's one workspace is at the top of the sidebar, with every collection on the server below it; new ones appear by themselves. A **collection** is what the desktop app calls a top-level folder: documents go in it, and under one another, with no folders between. Anyone can make one (the + beside Collections); renaming and deleting them is the owner's.
+- What others write shows up within a second or two of their typing, a new collection within a few seconds. Two people typing in the same paragraph is not merged letter by letter: both versions are kept, to choose from.
 - The server's own page is at `/server`.
-- Not on the web: workspaces of your own, apart from the server's shared ones, folders on the computer, global shortcuts and printing.
+- Not on the web: more than the one workspace, folders on the computer, global shortcuts and printing.
 
 The files are in `cloud/selfhost/docker/site/`, built ahead so the server needn't compile anything. After changing the app, build them again (needs what [web/README.md](../../web/README.md) lists, and `brew install llvm`), then commit and deploy:
 
@@ -57,7 +58,7 @@ OWN=1 web/build-cloud.sh cloud/selfhost/docker/site
 
 ## Google sign-in
 
-With this, anyone with a Google account at your company's domain can sign in to the server. They see only the workspaces that are everyone's and those you add them to. It needs Google Workspace: a plain Google account made with a company address is refused.
+With this, anyone with a Google account at your company's domain can sign in to the server, and open and edit every collection on it. It needs Google Workspace: a plain Google account made with a company address is refused.
 
 1. In [Google Cloud Console](https://console.cloud.google.com/), signed in with your company account, make a project. Under **Google Auth Platform**, set the audience to **Internal**.
 2. Under **Clients**, create an OAuth client of type **Desktop app**. No redirect address is needed.
@@ -82,13 +83,13 @@ With this, anyone with a Google account at your company's domain can sign in to 
 
 The machine must be able to reach Google.
 
-**One workspace for the company.** Set `WORKSPACE_NAME`, and the server makes a workspace by that name with everyone who signs in in it: they land there, and can add folders. The owner's folders shared with nobody stay theirs, under Personal, until put in it (the menu at the top of the sidebar › Edit). Its logo, on the web, is `cloud/selfhost/docker/brand/logo.png` (square; none there: a letter).
+**One workspace.** The server is one workspace, as in Outline: every folder synced to it is in it, open to everyone who signs in. That includes the owner's: don't sync to this server what colleagues shouldn't see. Members can edit everything and add collections; only the owner renames and deletes them. `WORKSPACE_NAME` is what it is called (without it, your domain). Its logo, on the web, is `cloud/selfhost/docker/brand/logo.png` (square; none there: a letter).
 
-**Sharing.** The owner, on the web: the menu at the top of the sidebar › New Workspace…; on a computer: Settings › Sync › Shared Workspaces › New Shared Workspace… Name it and tick folders that already sync. **Everyone at** your domain is on to begin with: whoever signs in is in the workspace. Turn it off to add people by their address instead. Members can edit everything in it and, on the web, add folders; only the owner takes folders out, and changes its people.
+**Coming from an earlier version** with several shared workspaces or a Personal one: once this version is deployed, all their folders are in the one workspace. Before deploying, take off the server (Settings › Sync, Remove from Cloud) any folder that wasn't shared with everyone and shouldn't be.
 
 **Joining.** On the web: open `https://<QUIET_DOMAIN>` and Sign in with Google. On a member's computer: Settings › Sync, turn on Cloud Sync, choose their own server, paste `https://<QUIET_DOMAIN>`, then Sign in with Google and Open on This Computer. Not on a phone yet.
 
-**Leaving.** Take the person out of the workspace: their sync stops at once. A workspace that is everyone's has nobody to take out: suspend their Google account, and turn **Everyone** off (adding the others by address) if it can't wait for their sign-in to run out. What they already have on their computer stays there. Suspending their Google account alone is not enough: a sign-in lasts up to 30 days.
+**Leaving.** Suspend the person's Google account: they can't sign in again, and a sign-in they already have runs out within 30 days. What they already have on their computer stays there.
 
 ## Back up
 

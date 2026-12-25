@@ -63,7 +63,7 @@ export interface Env {
   GOOGLE_DOMAINS?: string;
   /** Self-hosted: the address that signs in as the server's owner instead of as a member. */
   OWNER_EMAIL?: string;
-  /** Self-hosted: the company's own workspace, by this name: made by itself, and everyone who may sign in is in it (team.ts `company`). */
+  /** Self-hosted: what the server's one workspace is called (team.ts `workspaceName`); unset: the company's domain. */
   WORKSPACE_NAME?: string;
   /** Self-hosted: the space the person gives themselves, in bytes (under the free plan's by default). */
   QUOTA_BYTES?: string;

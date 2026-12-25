@@ -467,7 +467,7 @@ pub fn folders(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>) ->
         if view.deleted { rows.extend(s.deleted.iter().map(|d| deleted_row(d, on).pl(px(24.)).into_any_element())) }
     }
     if rows.is_empty() { return div() }
-    group("sync-folders", Some(tr("文件夹", "Folders")), rows)
+    group("sync-folders", Some(if crate::platform::own_site() { tr("合集", "Collections") } else { tr("文件夹", "Folders") }), rows)
 }
 
 /// A library in the cloud with no folder here: name, size, when it last changed, and 同步到这台电脑 (one

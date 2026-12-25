@@ -666,6 +666,9 @@ impl Status {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerInfo {
     pub version: String, pub storage: String, pub region: String, pub key: String, pub quota: u64,
+    /// The server's one workspace (`WORKSPACE_NAME`, or the company's domain when Google sign-in is on).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
     /// Its people sign in with Google (docs/design/cloud-teams.md).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub google: Option<GoogleServer>,
@@ -684,12 +687,9 @@ impl GoogleServer {
 /// The id a server of one's own knows its owner by; anyone else signed in to it is a member.
 pub const OWNER: &str = "u_owner";
 
-/// The company's own workspace, which the server makes when it is given a name for it (cloud/api/src/team.ts).
-pub const COMPANY: &str = "w_company";
-
-/// Some of a server's folders (a folder is in one at most) and who may open them. `role`: the asker's, `owner` or `member`.
+/// The one workspace of a company's server (cloud/api/src/team.ts): all its folders, open to everyone who may sign in there. `role`: the asker's, `owner` or `member`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Workspace { pub id: String, pub name: String, pub role: String, /** everyone who may sign in there is in it, `members` or not */ #[serde(default)] pub everyone: bool, pub libraries: Vec<String>, pub members: Vec<WorkspaceMember> }
+pub struct Workspace { pub id: String, pub name: String, pub role: String, #[serde(default)] pub everyone: bool, pub libraries: Vec<String>, pub members: Vec<WorkspaceMember> }
 
 /// `name`: Google's, once they have signed in there.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -698,10 +698,6 @@ pub struct WorkspaceMember { pub email: String, #[serde(default)] pub name: Opti
 /// `GET /v1/workspaces`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workspaces { pub workspaces: Vec<Workspace> }
-
-/// `PATCH /v1/workspaces/:id`: the whole of each.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChangeWorkspace { pub name: String, pub everyone: bool, pub libraries: Vec<String>, pub members: Vec<String> }
 
 /// `POST /v1/auth/pair` (self-hosted): the server key or a one-time pairing code (`qp_…`), for a session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

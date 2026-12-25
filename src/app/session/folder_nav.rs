@@ -161,7 +161,7 @@ impl Workspace {
             let col_w = (avail - 16. * (n - 1) as f32) / n as f32;
             div().pt(px(8.)).px(px(24.)).child(crate::cloud::ui::mobile::skeleton_cards(n * 2, 0, n, col_w, col_w * 6. / 5., 16., window)).into_any_element()
         } else if children.is_empty() {
-            crate::trash::empty_state("illus/empty-list.svg", tr("这个文件夹还是空的", "This folder is empty")).into_any_element()
+            crate::trash::empty_state("illus/empty-list.svg", crate::shared_store::nothing_in(&id)).into_any_element()
         } else {
             let items = if grid { self.render_page_grid(&children, window, cx) } else { self.render_page_list(&children, cx) };
             self.page_keys(items, children.iter().map(|e| e.id.clone()).collect(), window, cx)

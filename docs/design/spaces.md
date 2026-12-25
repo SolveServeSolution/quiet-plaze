@@ -31,6 +31,6 @@
 | `src/spaces.rs` | 侧栏顶上的一行、菜单、对话框 |
 | `src/app/session/top_folders.rs` | 切换、新窗口、新建、修改、删除 |
 
-`QUIET_MD_SPACES` 指定文件；设了 `QUIET_MD_HOME` 或 `QUIET_MD_FOLDERS` 而没设它，就不记工作区，也不显示入口（测试和预览照旧）。手机没有工作区；网页只有在自己的服务器的网址上有，列的是服务器上的共享工作区（[cloud-teams.md](cloud-teams.md)）。
+`QUIET_MD_SPACES` 指定文件；设了 `QUIET_MD_HOME` 或 `QUIET_MD_FOLDERS` 而没设它，就不记工作区，也不显示入口（测试和预览照旧）。手机和网页没有工作区；公司服务器自己的网页上只有服务器的那一个，不能切换（[cloud-teams.md](cloud-teams.md)）。
 
 检查：`python3 tools/harness/spaces_switch.py`。

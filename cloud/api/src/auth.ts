@@ -114,7 +114,7 @@ async function tradeCode(env: Env, b: Partial<GoogleCode>): Promise<{ id_token: 
  * A self-hosted server's sign-in (team.ts), by the app's code only: `admit` says who the person is here, or refuses.
  * An owner gets a session of `OWNER`'s; anyone else an account of their own, which holds nothing.
  */
-export async function signInTeam(env: Env, req: Request, admit: (id: { email: string; hd?: string }) => { id: string; email: string; name: string; picture: null; plan: string } | null): Promise<SignedIn> {
+export async function signInTeam(env: Env, req: Request, admit: (id: Identity) => { id: string; email: string; name: string; picture: string | null; plan: string } | null): Promise<SignedIn> {
   const ip = clientIp(req);
   await limitSignIn(env, ip);
   const b = await body<GoogleSignIn & Partial<GoogleCode>>(req), app = req.headers.get(P.headers.app) ?? "";
@@ -356,10 +356,10 @@ function socketBearer(req: Request): string | undefined {
   return undefined;
 }
 
-/** Which browser a web session's request comes from: one web session may sync in several tabs over time, each browser a device of its own. */
-function webDevice(req: Request): string {
+/** Which browser, and tab, a web session's request comes from: one web session may sync in several tabs, each a device of its own; `other` when it doesn't say. */
+function webDevice(req: Request, other: string): string {
   const d = req.headers.get("Quiet-Device") ?? new URL(req.url).searchParams.get("device") ?? "";
-  return /^[A-Za-z0-9-]{8,64}$/.test(d) ? d : "web";
+  return /^[A-Za-z0-9-]{8,64}$/.test(d) ? d : other;
 }
 
 /**
@@ -388,7 +388,8 @@ export async function authenticate(env: Env, req: Request, ctx: ExecutionContext
   if (t - s.last_seen > SEEN_EVERY || proto !== (s.protocol ?? 0)) {
     ctx.waitUntil(env.DB.prepare("UPDATE sessions SET last_seen = ?, expires_at = ?, protocol = ? WHERE token_hash = ?").bind(t, t + LIFETIME[s.kind as string], proto, hash).run());
   }
-  const device = web ? webDevice(req) : s.device_id;
+  // A self-hosted server's web client signs its requests with a token, and its tabs must hear each other all the same.
+  const device = s.kind === "web" ? webDevice(req, web ? "web" : s.device_id) : s.device_id;
   // A browser signs in before its worker has a device id: the first request that names one keeps
   // it on the session, so removing that device from end-to-end encryption can sign it out (§6.6).
   if (web && !s.device_id && device !== "web") ctx.waitUntil(env.DB.prepare("UPDATE sessions SET device_id = ? WHERE token_hash = ? AND device_id = ''").bind(device, hash).run());

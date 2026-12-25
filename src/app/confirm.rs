@@ -50,7 +50,6 @@ impl Workspace {
             Confirm::ClearBrowser(_) => crate::cloud::Cloud::sign_in(cx),
             Confirm::DeleteAccount(_) => crate::cloud::Cloud::delete_account(cx),
             Confirm::RotateKey => crate::cloud::Cloud::rotate_key(cx),
-            Confirm::Unshare(id, _) => crate::cloud::Cloud::unshare(&id, cx),
             Confirm::Import { what, target } => self.import_dropped(what, target, window, cx),
             Confirm::Convert { id, markdown, .. } => self.convert_doc(&id, markdown, window, cx),
             Confirm::AddFolder(ask) => self.add_asked_folder(ask, window, cx),
@@ -299,12 +298,6 @@ impl Workspace {
                 crate::l10n::tr("更换密钥", "Change Key"),
                 false,
             ),
-            Confirm::Unshare(_, name) => (
-                crate::localized_format!("停止共享「{}」？", "Stop sharing “{}”?", name),
-                crate::l10n::tr("成员会马上失去访问权限。文件夹还在服务器和你的设备上；成员电脑上已有的副本会留着，不再同步。", "Members lose access right away. The folders stay on the server and on your devices; copies already on members’ computers stay there and no longer sync.").to_string(),
-                crate::l10n::tr("停止共享", "Stop Sharing"),
-                true,
-            ),
             Confirm::Convert { markdown, losses, .. } => (
                 if *markdown { crate::l10n::tr("转换为 Markdown？", "Convert to Markdown?") } else { crate::l10n::tr("转换为 Quiet 文档？", "Convert to a Quiet document?") }.to_string(),
                 crate::localized_format!("转换后会丢失：{}。原文件会移到回收站，可以从那里恢复。", "Converting drops {}. The original file goes to the Trash, where you can restore it.",
@@ -336,6 +329,13 @@ impl Workspace {
                     false,
                 )
             }
+            Confirm::NewFolder(_) if crate::platform::own_site() => (
+                crate::l10n::tr("新建合集", "New Collection").to_string(),
+                if !crate::cloud::Cloud::status(cx).workspaces.is_empty() { crate::l10n::tr("工作区里的人都能打开和编辑它。", "Everyone in this workspace can open and edit it.") }
+                else { crate::l10n::tr("只有你能看到它。", "Only you can see it.") }.to_string(),
+                crate::l10n::text("新建"),
+                false,
+            ),
             Confirm::NewFolder(_) => (
                 crate::l10n::tr("新建文件夹", "New Folder").to_string(),
                 if matches!(crate::cloud::Cloud::status(cx).account, fdl_core::remote::cloud::status::AccountState::SignedIn { .. }) { crate::l10n::tr("文件夹在云端，登录这个账号的设备都会同步它。", "The folder is in the cloud; every device signed in to this account syncs it.") }

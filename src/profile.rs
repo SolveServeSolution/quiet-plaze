@@ -14,7 +14,6 @@ use std::sync::Mutex;
 static ACCOUNT: Mutex<Option<(String, Option<String>)>> = Mutex::new(None);
 
 /// The account's name and picture as the cloud status has them (None: signed out).
-#[cfg(not(target_family = "wasm"))]
 pub fn set_account(a: Option<(String, Option<String>)>) {
     let mut cur = ACCOUNT.lock().unwrap();
     if *cur == a { return }

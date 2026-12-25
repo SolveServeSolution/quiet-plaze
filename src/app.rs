@@ -408,8 +408,6 @@ pub enum Confirm {
     DeleteAccount(String),
     /// Settings › Sync's 更换密钥 for a server of one's own: the old link stops working.
     RotateKey,
-    /// 停止共享 a workspace of that server (id, name).
-    Unshare(String, String),
     /// 转换为 Markdown / 转换为 Quiet 文档 when the other format drops something.
     Convert { id: String, markdown: bool, losses: Vec<crate::markdown::Loss> },
     /// Dropped on the sidebar from outside: import it into the library there?
@@ -607,8 +605,6 @@ pub struct Workspace {
     pub email_login: Option<Layer<crate::cloud::ui::email::EmailLogin>>,
     /// 输入恢复码 for a folder still end-to-end encrypted, while its dialog is open (`cloud::ui::e2ee`).
     pub e2ee_recover: Option<Layer<crate::cloud::ui::e2ee::Form>>,
-    /// 共享工作区's dialog (Settings › Sync, a server of one's own).
-    pub shared_edit: Option<Layer<crate::cloud::ui::shared::Edit>>,
     /// The tab in front's 版本历史: its drawer, the version in the page's place (`app::versions`).
     pub versions: Entity<crate::history::Versions>,
     /// Which `versions` the window follows (`watch_versions`).
@@ -934,7 +930,6 @@ impl Workspace {
             assets_page: None,
             email_login: None,
             e2ee_recover: None,
-            shared_edit: None,
             versions: cx.new(|_| crate::history::Versions::default()),
             versions_watched: None,
             synced_note_generation: 0,
@@ -3120,7 +3115,6 @@ impl Workspace {
         let assets_page = self.assets_page.as_ref().map(|l| l.view.clone());
         let email_login = self.email_login.as_ref().map(|l| l.view.clone());
         let e2ee_recover = self.e2ee_recover.as_ref().map(|l| l.view.clone());
-        let shared_edit = self.shared_edit.as_ref().map(|l| l.view.clone());
         let history = self.render_history(window, cx);
         // The mouse's back / forward side buttons (and on a Mac the system's swipe between pages,
         // which GPUI reports as the same buttons): the same 后退 / 前进 as the 前往 menu and ⌘[ / ⌘].
@@ -3478,7 +3472,6 @@ impl Workspace {
             .children(assets_page)
             .children(email_login)
             .children(e2ee_recover)
-            .children(shared_edit)
             .children(page_menus)
             .children(confirm)
             .children(move_dlg)

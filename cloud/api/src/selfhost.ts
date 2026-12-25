@@ -16,7 +16,7 @@ import type { Env } from "./env";
 import { body, fail, newId, now, sha256hex } from "./http";
 import { clientIp, limitSignIn } from "./limiter";
 import { MIGRATIONS } from "./migrations.gen";
-import { googleOf } from "./team";
+import { googleOf, workspaceName } from "./team";
 
 export const OWNER = "u_owner";
 /** A key someone typed when deploying is refused below this (they're told why). */
@@ -163,7 +163,8 @@ export async function rotate(env: Env, base: string): Promise<NewKey> {
 }
 
 export async function info(env: Env): Promise<ServerInfo> {
-  return { version: env.SERVER_VERSION ?? "dev", storage: storage(env), region: env.LOCATION_HINT || "auto", key: (await keyState(env)).state, quota: quota(env), ...googleOf(env) };
+  const workspace = await workspaceName(env);
+  return { version: env.SERVER_VERSION ?? "dev", storage: storage(env), region: env.LOCATION_HINT || "auto", key: (await keyState(env)).state, quota: quota(env), ...(workspace ? { workspace } : {}), ...googleOf(env) };
 }
 
 // ---- hourly work without a Cron ----

@@ -19,7 +19,8 @@
 // through quiet.md.
 //
 // When a library syncs, as on the desktop (src/cloud/runtime.rs): 1.5 s after
-// the page's edits stop (at most 30 s after the first); when the live feed says
+// the page's edits stop (at most 30 s after the first), or at once while another
+// device has the library open (SOON); when the live feed says
 // another device moved the head (polling every 60 s while it's down); when the
 // tab comes forward; hourly; and after a failure, when the engine says.
 //
@@ -41,7 +42,7 @@ import { fetchAll } from "/a/ahead.51dadeeda3cf.js";
  * by side is what makes a first download fast; the browser sends them over one connection (HTTP/2).
  */
 const AHEAD = 6, AHEAD_BYTES = 8 << 20, STALL = 30_000;
-const STEP = 3000, QUIET = 1500, MOST = 30_000, POLL = 60_000, FULL = 3_600_000, PING = 45_000, MAX_BACKOFF = 300_000;
+const STEP = 3000, QUIET = 1500, SOON = 100, MOST = 30_000, POLL = 60_000, FULL = 3_600_000, PING = 45_000, MAX_BACKOFF = 300_000;
 /** The copies' folder in OPFS. */
 const ROOT = "quiet";
 /** This tab's mark beside the browser's id (QuietSync's `tab`): its commits reach the browser's other tabs too. */
@@ -53,7 +54,7 @@ let ready = false;       // the page has its files: changes go to it from now on
 let account = null;      // {user, usage, libraries}
 let signedOut = false;   // no session: the copies here open, nothing syncs
 let stale = false;       // the session ended with an account's copies here: they go once the person says (expired())
-const libs = new Map();  // id → { first, last, timer, retry, busy, again, ws, backoff, polled }
+const libs = new Map();  // id → { first, last, timer, retry, busy, again, ws, backoff, polled, others }
 const queue = [];        // libraries with a first download to go on with, the smallest first
 const fetching = new Set(); // libraries the page shows loading until their first step
 let stepping = false;    // a step is waiting its turn
@@ -355,7 +356,7 @@ async function request(m) {
 // ---- Start: the copies from OPFS, who is signed in, the libraries to open.
 
 async function start(requested, google) {
-  await init({ module_or_path: new URL("/z/quiet_sync_bg.8ef27b577b06.wasm", import.meta.url) });
+  await init({ module_or_path: new URL("/z/quiet_sync_bg.c2eb95c7939d.wasm", import.meta.url) });
   let n = 0;
   try {
     const root = await navigator.storage.getDirectory();
@@ -448,7 +449,7 @@ async function letIn() {
 
 function lib(id) {
   let s = libs.get(id);
-  if (!s) libs.set(id, (s = { first: 0, last: 0, timer: 0, retry: 0, ws: null, backoff: 1000, polled: 0, closing: false }));
+  if (!s) libs.set(id, (s = { first: 0, last: 0, timer: 0, retry: 0, ws: null, backoff: 1000, polled: 0, closing: false, others: false }));
   return s;
 }
 
@@ -457,7 +458,7 @@ function edited(id) {
   if (!s.first) s.first = now;
   s.last = now;
   clearTimeout(s.timer);
-  s.timer = setTimeout(() => later(() => sync(id, true)), Math.max(0, Math.min(s.last + QUIET, s.first + MOST) - now));
+  s.timer = setTimeout(() => later(() => sync(id, true)), Math.max(0, Math.min(s.last + (s.others ? SOON : QUIET), s.first + MOST) - now));
 }
 
 /**
@@ -524,17 +525,24 @@ function unqueue(id) { const i = queue.indexOf(id); if (i >= 0) queue.splice(i, 
 function live(id, s) {
   // Signed out (a feed closed with 4401 comes back to this): nothing to come back to.
   if (s.ws || !libs.has(id) || signedOut) return;
-  const url = `${w.base.replace(/^http/, "ws")}/v1/libraries/${id}/live?protocol=${w.protocol}&device=${encodeURIComponent(`${w.device_id}-${TAB}`)}`;
+  const url = `${w.base.replace(/^http/, "ws")}/v1/libraries/${id}/live?protocol=${w.protocol}&caps=peers&device=${encodeURIComponent(`${w.device_id}-${TAB}`)}`;
   const token = w.token;
   const ws = token ? new WebSocket(url, ["quiet", `bearer.${token}`]) : new WebSocket(url);
   s.ws = ws;
   let ping = 0, opened = false;
   ws.onopen = () => { opened = true; s.backoff = 1000; ping = setInterval(() => { try { ws.send(JSON.stringify({ type: "ping" })); } catch {} }, PING); };
-  ws.onmessage = (e) => { try { if (JSON.parse(e.data).type === "head") later(() => sync(id, false)); } catch {} };
+  // Whether another device has the library open: the page saves sooner too (`watched`).
+  const others = (on) => { if (s.others !== on) { s.others = on; post({ t: "others", id, on }); } };
+  ws.onmessage = (e) => {
+    let m; try { m = JSON.parse(e.data); } catch { return; }
+    if (m.type === "head") later(() => sync(id, false));
+    else if (m.type === "peers") others(m.devices > 0);
+  };
   ws.onclose = (e) => {
     clearInterval(ping);
     if (s.ws !== ws) return;
     s.ws = null;
+    others(false);
     if (!libs.has(id) || s.closing) return;
     // Signed out on another device (the service closes the feed with 4401), or refused coming
     // back: asked at once whether the session still holds, rather than at the next poll.

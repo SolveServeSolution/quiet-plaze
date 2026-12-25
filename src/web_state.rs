@@ -13,7 +13,7 @@ use std::hash::{Hash, Hasher};
 pub(crate) const SETTINGS: &str = "quiet.settings";
 pub(crate) const WINDOW: &str = "quiet.window";
 /// The settings folder's files kept (text, all of them), and its themes.
-const NAMES: [&str; 5] = ["preferences.json", "shortcuts.json", "emoji.json", "settings.json", "spaces.json"];
+const NAMES: [&str; 4] = ["preferences.json", "shortcuts.json", "emoji.json", "settings.json"];
 const THEMES: &str = "themes";
 /// localStorage holds a few MB per site: a settings folder past this isn't kept.
 pub(crate) const MOST: usize = 1 << 20;

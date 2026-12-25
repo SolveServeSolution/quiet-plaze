@@ -13,13 +13,13 @@ pub(crate) const PITCH: f32 = crate::sidebar::ROW_H + crate::sidebar::ROW_GAP;
 /// dropping an open folder keep their drawers either way.
 pub(crate) fn animate_folding() -> bool { crate::prefs::motion_high() }
 /// Where a row at tree depth `depth` is drawn: a top-level folder is a group heading at the left
-/// edge, and what it holds starts there too (no indent for the heading's level).
-pub(crate) fn vx(depth: usize) -> f32 { depth.saturating_sub(1) as f32 * crate::sidebar::INDENT }
+/// edge, and what it holds starts there too (no indent for the heading's level); a 合集 is a row like the others.
+pub(crate) fn vx(depth: usize) -> f32 { (if crate::platform::own_site() { depth } else { depth.saturating_sub(1) }) as f32 * crate::sidebar::INDENT }
 /// Room above every top-level folder's heading but the first, so the groups stand apart:
 /// `g[s]` is what the headings before slot `s` add, and row `i` sits `g[i + 1]` further down.
 pub(crate) fn group_gaps(rows: &[Row]) -> Vec<f32> {
     let mut acc = 0.;
-    std::iter::once(0.).chain(rows.iter().enumerate().map(|(i, r)| { if i > 0 && r.depth == 0 { acc += crate::sidebar::TOP_GAP; } acc })).collect()
+    std::iter::once(0.).chain(rows.iter().enumerate().map(|(i, r)| { if i > 0 && r.depth == 0 && !crate::platform::own_site() { acc += crate::sidebar::TOP_GAP; } acc })).collect()
 }
 
 /// Where a top-level folder's heading dragged to `y` (its middle, in the list) goes among `rows`
