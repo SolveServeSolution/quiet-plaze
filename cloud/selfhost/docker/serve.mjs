@@ -11,7 +11,7 @@ const mf = new Miniflare({
   host: env.HOST ?? "0.0.0.0", port: Number(env.PORT ?? 8787), cf: false,
   modules: true, scriptPath: env.WORKER ?? "worker.js", compatibilityDate: "2026-08-01", compatibilityFlags: ["nodejs_compat"],
   bindings: { MODE: "selfhost", SERVER_VERSION: "docker", QUOTA_BYTES: String(Math.round(Number(env.QUOTA_GB || 50) * 1024 ** 3)),
-    ...given("QUIET_KEY", "PUBLIC_URL", "GOOGLE_DESKTOP_CLIENT_ID", "GOOGLE_DESKTOP_CLIENT_SECRET", "GOOGLE_WEB_CLIENT_ID", "GOOGLE_WEB_CLIENT_SECRET", "GOOGLE_DOMAINS", "OWNER_EMAIL", "ALLOWED_ORIGINS") },
+    ...given("QUIET_KEY", "PUBLIC_URL", "GOOGLE_DESKTOP_CLIENT_ID", "GOOGLE_DESKTOP_CLIENT_SECRET", "GOOGLE_WEB_CLIENT_ID", "GOOGLE_WEB_CLIENT_SECRET", "GOOGLE_DOMAINS", "OWNER_EMAIL", "WORKSPACE_NAME", "ALLOWED_ORIGINS") },
   d1Databases: { DB: "quiet-sync" },
   durableObjects: Object.fromEntries(["Library", "Account", "Limiter", "Blobs"].map((c) => [c.toUpperCase(), { className: c, useSQLite: true }])),
   d1Persist: `${data}/d1`, durableObjectsPersist: `${data}/do`,

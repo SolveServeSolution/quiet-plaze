@@ -684,6 +684,9 @@ impl GoogleServer {
 /// The id a server of one's own knows its owner by; anyone else signed in to it is a member.
 pub const OWNER: &str = "u_owner";
 
+/// The company's own workspace, which the server makes when it is given a name for it (cloud/api/src/team.ts).
+pub const COMPANY: &str = "w_company";
+
 /// Some of a server's folders (a folder is in one at most) and who may open them. `role`: the asker's, `owner` or `member`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workspace { pub id: String, pub name: String, pub role: String, /** everyone who may sign in there is in it, `members` or not */ #[serde(default)] pub everyone: bool, pub libraries: Vec<String>, pub members: Vec<WorkspaceMember> }

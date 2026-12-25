@@ -26,10 +26,12 @@ pub(crate) struct Row {
     /// Holds the folder asked about, and is the only one that does.
     pub(crate) holds: bool,
     pub(crate) only: bool,
+    /// The company's own (`api::COMPANY`): its logo, where there is one.
+    pub(crate) company: bool,
 }
 impl Row {
     pub(crate) fn of(s: &fdl_core::spaces::Space, here: &str) -> Self {
-        Row { id: s.id.clone(), name: name(s), color: usize::from(s.color.unwrap_or(0)) % chip::ALL.len(), here: s.id == here, holds: false, only: false }
+        Row { id: s.id.clone(), name: name(s), color: usize::from(s.color.unwrap_or(0)) % chip::ALL.len(), here: s.id == here, holds: false, only: false, company: s.id == fdl_core::remote::cloud::api::COMPANY }
     }
 }
 
@@ -69,8 +71,15 @@ fn ask(to: &OnAct, a: Act) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'sta
     move |_, window, cx| { cx.stop_propagation(); to(a.clone(), window, cx) }
 }
 
+/// The company's logo, from its server's own site (`cloud::web`).
+static LOGO: std::sync::OnceLock<std::sync::Arc<RenderImage>> = std::sync::OnceLock::new();
+/// 40px: the mark's size on a 2x screen.
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+pub(crate) fn set_logo(bytes: &[u8]) { if let Some(i) = crate::ui::shrunk(bytes, 40) { let _ = LOGO.set(i); } }
+
 /// A workspace's mark: its name's first letter on its colour (shadcn's TeamSwitcher has a logo on a square).
-fn badge(name: &str, color: usize) -> Div {
+fn badge(name: &str, color: usize, company: bool) -> Div {
+    if let Some(logo) = LOGO.get().filter(|_| company) { return div().size(px(20.)).flex_none().child(img(logo.clone()).size_full().rounded(px(crate::design::geo().menu_row_r))) }
     let (fill, ink) = chip::colors(color);
     let letter = name.trim().chars().next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default();
     div().size(px(20.)).flex_none().flex().items_center().justify_center().rounded(px(crate::design::geo().menu_row_r)).bg(fill)
@@ -85,7 +94,7 @@ pub(crate) fn switcher(at: &Row, open: bool, slots: &Slots, to: &OnAct) -> Div {
             .text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 7.)).text_color(Theme::sidebar_text())
             .hover(|s| s.bg(Theme::sidebar_hover())).when(open, |d| d.bg(Theme::sidebar_hover()))
             .children(crate::devtools::anchor_probe(SLOT))
-            .child(badge(&at.name, at.color))
+            .child(badge(&at.name, at.color, at.company))
             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(at.name.clone()))
             .child(icon("chevrons-up-down", 16., Theme::icon()).flex_none())
             .child(canvas(move |b, _, _| { record.borrow_mut().insert(SLOT.into(), b); }, |_, _, _, _| {}).absolute().inset_0())
@@ -102,7 +111,7 @@ pub(crate) fn menu(m: &Menu, rows: &[Row], shared: &[Shared], (new, edit): (bool
         .keyboard(move |window, cx| keys(Act::Close, window, cx));
     let here = rows.iter().find(|r| r.here).map(|r| r.name.clone()).unwrap_or_default();
     let menu = menu.children(rows.iter().enumerate().map(|(i, r)| {
-        let item = MenuItem::new(("space", i)).leading(badge(&r.name, r.color)).label(r.name.clone());
+        let item = MenuItem::new(("space", i)).leading(badge(&r.name, r.color, r.company)).label(r.name.clone());
         match &m.folder {
             // the last one holding a folder keeps it: out of that one is out of the sidebar (从侧栏移除)
             Some(f) => item.checked(r.holds).disabled(r.only).on_click(ask(to, Act::Hold { space: r.id.clone(), folder: f.clone() })),
@@ -114,7 +123,7 @@ pub(crate) fn menu(m: &Menu, rows: &[Row], shared: &[Shared], (new, edit): (bool
                     .on_click(move |ev, window, cx| go(if crate::shortcuts::secondary(&ev.modifiers()) { Act::Window(id.clone()) } else { Act::Go(id.clone()) }, window, cx))
             }
         }
-    })).children(shared.iter().enumerate().map(|(i, (id, name))| MenuItem::new(("space-shared", i)).leading(badge(name, rows.len() + i)).label(name.clone())
+    })).children(shared.iter().enumerate().map(|(i, (id, name))| MenuItem::new(("space-shared", i)).leading(badge(name, rows.len() + i, false)).label(name.clone())
             .description(tr("和你共享的工作区，点一下就在这台电脑上打开", "Shared with you. Click to open it on this computer.")).on_click(ask(to, Act::Shared(id.clone())))))
         .when(new || edit, |d| d.child(MenuSeparator::new()))
         .when(new, |d| d.child(MenuItem::new("space-new").icon("plus").label(tr("新建工作区…", "New Workspace…")).on_click(ask(to, Act::New(m.folder.clone())))))

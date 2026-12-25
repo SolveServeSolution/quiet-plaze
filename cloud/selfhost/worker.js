@@ -4284,10 +4284,25 @@ async function signIn2(env, req) {
 }
 __name(signIn2, "signIn");
 var MINE = "(SELECT workspace_id FROM workspace_members WHERE email = ? UNION SELECT id FROM workspaces WHERE everyone = 1)";
+var COMPANY = "w_company";
+var companyName = /* @__PURE__ */ __name((env) => (env.WORKSPACE_NAME ?? "").trim().slice(0, 100), "companyName");
+async function company(env) {
+  const name = companyName(env), t = now();
+  if (name) await env.DB.prepare("INSERT INTO workspaces (id, name, everyone, created_at, updated_at) VALUES (?, ?, 1, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, everyone = 1, updated_at = excluded.updated_at WHERE name != excluded.name OR everyone != 1").bind(COMPANY, name, t, t).run();
+}
+__name(company, "company");
+var FOLDERS = 200;
+async function roomIn(env, id, email) {
+  const found = typeof id === "string" && await env.DB.prepare(`SELECT (SELECT COUNT(*) FROM libraries WHERE workspace_id = w.id AND deleted_at IS NULL) AS n FROM workspaces w WHERE id = ?${email === null ? "" : ` AND id IN ${MINE}`}`).bind(id, ...email === null ? [] : [email]).first();
+  if (!found) return fail("not_found", "no such workspace");
+  if (found.n >= FOLDERS) fail("bad_request", `a workspace has at most ${FOLDERS} folders`);
+}
+__name(roomIn, "roomIn");
 async function workspaces(env, email) {
+  await company(env);
   const mine = email === null ? "" : ` WHERE id IN ${MINE}`, arg = email === null ? [] : [email];
   const [ws, libs, people] = await env.DB.batch([
-    env.DB.prepare(`SELECT id, name, everyone FROM workspaces${mine} ORDER BY created_at`).bind(...arg),
+    env.DB.prepare(`SELECT id, name, everyone FROM workspaces${mine} ORDER BY id != '${COMPANY}', created_at`).bind(...arg),
     env.DB.prepare("SELECT id, workspace_id FROM libraries WHERE workspace_id IS NOT NULL AND deleted_at IS NULL ORDER BY created_at"),
     env.DB.prepare("SELECT m.workspace_id, m.email, (SELECT u.name FROM users u WHERE lower(u.email) = m.email AND u.deleted_at IS NULL ORDER BY u.created_at DESC LIMIT 1) AS name FROM workspace_members m ORDER BY m.added_at, m.email")
   ]);
@@ -4319,7 +4334,7 @@ async function change(env, id, b) {
   }
   if (b.libraries !== void 0) {
     const ids = [...new Set(b.libraries)];
-    if (!Array.isArray(b.libraries) || ids.length > 200 || !ids.every((l) => /^l_[a-z2-7]{10,40}$/.test(l))) fail("bad_request", "libraries");
+    if (!Array.isArray(b.libraries) || ids.length > FOLDERS || !ids.every((l) => /^l_[a-z2-7]{10,40}$/.test(l))) fail("bad_request", "libraries");
     todo.push(env.DB.prepare("UPDATE libraries SET workspace_id = NULL WHERE workspace_id = ?").bind(id));
     for (const l of ids) todo.push(env.DB.prepare("UPDATE libraries SET workspace_id = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL").bind(id, l, OWNER));
   }
@@ -4351,6 +4366,7 @@ async function ownerRoute(req, env, parts) {
     return json((await workspaces(env, null)).find((w) => w.id === id));
   }
   if (m === "DELETE") {
+    if (id === COMPANY && companyName(env)) fail("bad_request", "this is the company's workspace: take WORKSPACE_NAME out of the server's settings first");
     await env.DB.batch([
       env.DB.prepare("UPDATE libraries SET workspace_id = NULL WHERE workspace_id = ?").bind(id),
       env.DB.prepare("DELETE FROM workspace_members WHERE workspace_id = ?").bind(id),
@@ -4381,6 +4397,12 @@ async function memberRoute(req, env, who, parts, to) {
   if (m === "GET" && path === "libraries") {
     if (new URL(req.url).searchParams.get("deleted") === "1") return json({ libraries: [] });
     return json({ libraries: (await env.DB.prepare(`SELECT * FROM libraries WHERE ${shared} ORDER BY created_at`).bind(OWNER, email).all()).results.map(library) });
+  }
+  if (m === "POST" && path === "libraries") {
+    const b = await body(req) ?? {};
+    if (b.workspace === void 0) fail("owner_only", "only the server's owner can make a folder outside a shared workspace");
+    await roomIn(env, b.workspace, email);
+    return to.create({ ...who, user: OWNER }, b);
   }
   if (parts[1] === "libraries" && parts[2]) {
     if (!await env.DB.prepare(`SELECT 1 FROM libraries WHERE id = ? AND ${shared}`).bind(parts[2], OWNER, email).first()) fail("not_found", "no such library");
@@ -5991,6 +6013,7 @@ async function selfRoute(req, env, ctx) {
   return route(req, env, ctx, async (who) => {
     const parts = path.slice(1).split("/");
     if (who.user !== OWNER) return memberRoute(req, env, who, parts, {
+      create: /* @__PURE__ */ __name((as, b) => newLibrary(env, as, b, protocol >= 3), "create"),
       library: /* @__PURE__ */ __name((as, id, rest) => inLibrary(req, env, ctx, as, id, rest, url, protocol, protocol >= 3), "library"),
       objects: /* @__PURE__ */ __name((as, p) => objects(req, env, as, env.ACCOUNT.get(env.ACCOUNT.idFromName(as.user)), p), "objects")
     });
@@ -6000,6 +6023,27 @@ async function selfRoute(req, env, ctx) {
   });
 }
 __name(selfRoute, "selfRoute");
+async function newLibrary(env, who, b, seals) {
+  const sealed = b.enc === "x1";
+  if (b.enc !== void 0 && b.enc !== "none" && !sealed) fail("bad_request", "enc");
+  if (sealed && (!e2ee(env) || !seals)) fail("upgrade_required", "end-to-end encryption isn't available here");
+  if (sealed && await retired(env, who.user)) fail("upgrade_required", "update Quiet to keep syncing");
+  if (b.workspace !== void 0) {
+    if (sealed) fail("bad_request", "a shared folder isn't end-to-end encrypted");
+    await roomIn(env, b.workspace, null);
+  }
+  const name = sealed ? "" : typeof b.name === "string" ? b.name.trim().slice(0, 255) : "";
+  if (!name && !sealed || !Number.isSafeInteger(b.format)) fail("bad_request", "name and format");
+  if (sealed && b.meta !== void 0 && !(typeof b.meta === "string" && b.meta.length > 0 && b.meta.length <= 8192)) fail("bad_request", "meta");
+  const libKeys = sealed && b.keys !== void 0 ? checkLibraryKeys(b.keys) : [];
+  if (b.format > P.format) fail("upgrade_required", "the folder's format is newer than the service's");
+  const id = newId("l_"), t = now();
+  const enc3 = sealed ? "x1" : "none", meta = sealed ? b.meta ?? null : null;
+  await env.DB.prepare("INSERT INTO libraries (id, user_id, name, format, enc, meta, workspace_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").bind(id, who.user, name, b.format, enc3, meta, b.workspace ?? null, t, t).run();
+  if (libKeys.length) await putLibraryKeys(env, id, libKeys);
+  return json(library({ id, name, format: b.format, enc: enc3, meta, head: null, created_at: t, updated_at: t, bytes: 0, files: 0 }), 201);
+}
+__name(newLibrary, "newLibrary");
 async function route(req, env, ctx, first) {
   const url = new URL(req.url);
   const parts = url.pathname.split("/").filter(Boolean);
@@ -6047,23 +6091,7 @@ async function route(req, env, ctx, first) {
     if (url.searchParams.get("deleted") === "1") return json({ libraries: await deletedLibraries(env, who.user) });
     return json({ libraries: await libraries(env, who.user) });
   }
-  if (is("POST", "v1", "libraries")) {
-    const b = await body(req);
-    const sealed = b.enc === "x1";
-    if (b.enc !== void 0 && b.enc !== "none" && !sealed) fail("bad_request", "enc");
-    if (sealed && (!e2ee(env) || !seals)) fail("upgrade_required", "end-to-end encryption isn't available here");
-    if (sealed && await retired(env, who.user)) fail("upgrade_required", "update Quiet to keep syncing");
-    const name = sealed ? "" : typeof b.name === "string" ? b.name.trim().slice(0, 255) : "";
-    if (!name && !sealed || !Number.isSafeInteger(b.format)) fail("bad_request", "name and format");
-    if (sealed && b.meta !== void 0 && !(typeof b.meta === "string" && b.meta.length > 0 && b.meta.length <= 8192)) fail("bad_request", "meta");
-    const libKeys = sealed && b.keys !== void 0 ? checkLibraryKeys(b.keys) : [];
-    if (b.format > P.format) fail("upgrade_required", "the folder's format is newer than the service's");
-    const id = newId("l_"), t = now();
-    const enc3 = sealed ? "x1" : "none", meta = sealed ? b.meta ?? null : null;
-    await env.DB.prepare("INSERT INTO libraries (id, user_id, name, format, enc, meta, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").bind(id, who.user, name, b.format, enc3, meta, t, t).run();
-    if (libKeys.length) await putLibraryKeys(env, id, libKeys);
-    return json(library({ id, name, format: b.format, enc: enc3, meta, head: null, created_at: t, updated_at: t, bytes: 0, files: 0 }), 201);
-  }
+  if (is("POST", "v1", "libraries")) return newLibrary(env, who, await body(req), seals);
   if (is("POST", "v1", "libraries", "*", "undelete")) return json(await undeleteLibrary(env, who.user, parts[2]));
   if (is("POST", "v1", "libraries", "*", "purge")) return json(await purgeLibrary(env, who.user, parts[2]));
   if (is("GET", "v1", "me", "space")) return json(await space(env, who.user));

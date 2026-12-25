@@ -565,12 +565,7 @@ pub(crate) const REPO: &str = "https://github.com/s1dashu/quiet-md";
 pub(crate) fn about_icon() -> ImageSource {
     const PATH: &str = "branding/app-icon-352.png";
     static ICON: LazyLock<Option<Arc<RenderImage>>> = LazyLock::new(|| {
-        let bytes = crate::assets::get(PATH)?;
-        let mut buf = image::imageops::resize(&image::load_from_memory(bytes).ok()?.into_rgba8(), 176, 176, image::imageops::FilterType::Lanczos3);
-        for px in buf.pixels_mut() {
-            px.0.swap(0, 2);
-        }
-        Some(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
+        crate::ui::shrunk(crate::assets::get(PATH)?, 176)
     });
     match &*ICON { Some(icon) => icon.clone().into(), None => PATH.into() }
 }

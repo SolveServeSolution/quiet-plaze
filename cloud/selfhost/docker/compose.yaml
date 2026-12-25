@@ -15,6 +15,7 @@ services:
       GOOGLE_WEB_CLIENT_SECRET: ${GOOGLE_WEB_CLIENT_SECRET:-}
       GOOGLE_DOMAINS: ${GOOGLE_DOMAINS:-}
       OWNER_EMAIL: ${OWNER_EMAIL:-}
+      WORKSPACE_NAME: ${WORKSPACE_NAME:-}
       RESET_KEY: ${RESET_KEY:-}
     volumes: ["data:/data"]
     # No `ports`: only Caddy may reach it.
@@ -24,7 +25,7 @@ services:
     depends_on: { quiet: { condition: service_healthy } }
     environment: { QUIET_DOMAIN: "${QUIET_DOMAIN}" }
     ports: ["80:80", "443:443", "443:443/udp"]
-    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "./site:/srv:ro", "caddy:/data"]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "./site:/srv:ro", "./brand:/brand:ro", "caddy:/data"]
 volumes:
   data:
   caddy:

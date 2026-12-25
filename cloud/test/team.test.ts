@@ -139,6 +139,31 @@ describe("a shared workspace", () => {
     expect(await status(call(hal, "GET", `/v1/libraries/${lib}/head`))).toBe(404);
   });
 
+  it("makes the company's workspace by itself, everyone's, where members make folders", async () => {
+    const ina = await person("ina@corp.test");
+    const E2 = { ...E, WORKSPACE_NAME: " Corp Inc " } as any;
+    const ask = (who: string, m: string, path: string, b?: unknown) => api.fetch(new Request(`${BASE}${path}`, { method: m, headers: { "Quiet-Protocol": String(P.protocol), "Content-Type": "application/json", Authorization: `Bearer ${who}` }, body: b === undefined ? undefined : JSON.stringify(b) }), E2, { waitUntil() {}, passThroughOnException() {} } as any) as Promise<Response>;
+    const mine = async (who: string) => (await body<Workspaces>(ask(who, "GET", "/v1/workspaces"))).workspaces;
+    expect(await mine(ina)).toMatchObject([{ id: "w_company", name: "Corp Inc", role: "member", everyone: true, libraries: [] }]);
+    const made = await body<Library>(ask(ina, "POST", "/v1/libraries", { name: "Ideas", format: 6, workspace: "w_company" }));
+    expect((await mine(ina))[0].libraries).toEqual([made.id]);
+    expect((await body<Libraries>(ask(boss, "GET", "/v1/libraries"))).libraries.map((l) => l.id)).toContain(made.id);
+    const joe = await person("joe@corp.test");
+    expect((await move(joe, made.id, null, await commit(joe, { "a.md": "hi\n" }, null))).seq).toBe(1);
+    // Not in a workspace they aren't in, nor one that isn't there; not deleted by them either.
+    const closed = await shared("Closed", [], []);
+    for (const workspace of [closed.id, "w_none", 5]) expect([workspace, await status(ask(ina, "POST", "/v1/libraries", { name: "x", format: 6, workspace }))]).toEqual([workspace, 404]);
+    expect(await status(ask(ina, "DELETE", `/v1/libraries/${made.id}`))).toBe(403);
+    // It stays the company's: by its name, everyone's, never ended, and what the owner keeps apart stays apart.
+    const own = await newLibrary(boss, "Apart");
+    await ask(boss, "PATCH", "/v1/workspaces/w_company", { name: "Other", everyone: false });
+    expect(await status(ask(boss, "DELETE", "/v1/workspaces/w_company"))).toBe(400);
+    expect((await mine(ina))[0]).toMatchObject({ name: "Corp Inc", everyone: true, libraries: [made.id] });
+    expect(await status(ask(ina, "GET", `/v1/libraries/${own}/head`))).toBe(404);
+    // Without the setting it is a workspace like any other, and ends like one.
+    expect(await status(call(boss, "DELETE", "/v1/workspaces/w_company"))).toBe(200);
+  });
+
   it("leaves everything else to the owner", async () => {
     const lib = await newLibrary(boss, "Own");
     const w = await shared("Rules", [lib], ["dan@corp.test"]);

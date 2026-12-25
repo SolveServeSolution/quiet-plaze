@@ -7,7 +7,7 @@
 // file in a folder not shared with them could read it, or ask if it is there; keep each workspace's files
 // apart (an Account per workspace) if a server is ever shared by people who mustn't learn even that.
 
-import { P, type ChangeWorkspace, type Me, type NewWorkspace, type ServerInfo, type SignedIn, type Workspace } from "../../shared/api";
+import { P, type ChangeWorkspace, type Me, type NewLibrary, type NewWorkspace, type ServerInfo, type SignedIn, type Workspace } from "../../shared/api";
 import { authenticate, signInTeam, signInsOf, type Who } from "./auth";
 import type { Env } from "./env";
 import { body, fail, json, newId, now } from "./http";
@@ -41,11 +41,30 @@ export async function signIn(env: Env, req: Request): Promise<SignedIn> {
 /** The workspaces a member (bound: their address) is in: those they were added to, and everyone's. */
 const MINE = "(SELECT workspace_id FROM workspace_members WHERE email = ? UNION SELECT id FROM workspaces WHERE everyone = 1)";
 
+/** The company's own workspace (WORKSPACE_NAME); its id is the apps' to know too (`api::COMPANY`). */
+const COMPANY = "w_company";
+const companyName = (env: Env) => (env.WORKSPACE_NAME ?? "").trim().slice(0, 100);
+/** It is there, by the name set, and everyone's; without the setting, one made earlier is like any other. */
+async function company(env: Env) {
+  const name = companyName(env), t = now();
+  if (name) await env.DB.prepare("INSERT INTO workspaces (id, name, everyone, created_at, updated_at) VALUES (?, ?, 1, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, everyone = 1, updated_at = excluded.updated_at WHERE name != excluded.name OR everyone != 1").bind(COMPANY, name, t, t).run();
+}
+
+/** Folders a workspace holds at most. */
+const FOLDERS = 200;
+/** A new folder may be made in workspace `id`: it is there (a member, `email`, is in it) and has room. */
+export async function roomIn(env: Env, id: unknown, email: string | null) {
+  const found = typeof id === "string" && await env.DB.prepare(`SELECT (SELECT COUNT(*) FROM libraries WHERE workspace_id = w.id AND deleted_at IS NULL) AS n FROM workspaces w WHERE id = ?${email === null ? "" : ` AND id IN ${MINE}`}`).bind(id, ...(email === null ? [] : [email])).first<{ n: number }>();
+  if (!found) return fail("not_found", "no such workspace");
+  if (found.n >= FOLDERS) fail("bad_request", `a workspace has at most ${FOLDERS} folders`);
+}
+
 /** The workspaces, with their folders and people: all of them, or those `email` is in. */
 async function workspaces(env: Env, email: string | null): Promise<Workspace[]> {
+  await company(env);
   const mine = email === null ? "" : ` WHERE id IN ${MINE}`, arg = email === null ? [] : [email];
   const [ws, libs, people] = await env.DB.batch<any>([
-    env.DB.prepare(`SELECT id, name, everyone FROM workspaces${mine} ORDER BY created_at`).bind(...arg),
+    env.DB.prepare(`SELECT id, name, everyone FROM workspaces${mine} ORDER BY id != '${COMPANY}', created_at`).bind(...arg),
     env.DB.prepare("SELECT id, workspace_id FROM libraries WHERE workspace_id IS NOT NULL AND deleted_at IS NULL ORDER BY created_at"),
     env.DB.prepare("SELECT m.workspace_id, m.email, (SELECT u.name FROM users u WHERE lower(u.email) = m.email AND u.deleted_at IS NULL ORDER BY u.created_at DESC LIMIT 1) AS name FROM workspace_members m ORDER BY m.added_at, m.email"),
   ]);
@@ -73,7 +92,7 @@ async function change(env: Env, id: string, b: ChangeWorkspace) {
   }
   if (b.libraries !== undefined) {
     const ids = [...new Set(b.libraries)];
-    if (!Array.isArray(b.libraries) || ids.length > 200 || !ids.every((l) => /^l_[a-z2-7]{10,40}$/.test(l))) fail("bad_request", "libraries");
+    if (!Array.isArray(b.libraries) || ids.length > FOLDERS || !ids.every((l) => /^l_[a-z2-7]{10,40}$/.test(l))) fail("bad_request", "libraries");
     todo.push(env.DB.prepare("UPDATE libraries SET workspace_id = NULL WHERE workspace_id = ?").bind(id));
     for (const l of ids) todo.push(env.DB.prepare("UPDATE libraries SET workspace_id = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL").bind(id, l, OWNER));
   }
@@ -104,6 +123,7 @@ export async function ownerRoute(req: Request, env: Env, parts: string[]): Promi
   if (parts.length !== 3 || !(await env.DB.prepare("SELECT 1 FROM workspaces WHERE id = ?").bind(id).first())) return fail("not_found", "no such workspace");
   if (m === "PATCH") { await change(env, id, (await body<ChangeWorkspace>(req)) ?? {}); return json((await workspaces(env, null)).find((w) => w.id === id)); }
   if (m === "DELETE") {
+    if (id === COMPANY && companyName(env)) fail("bad_request", "this is the company's workspace: take WORKSPACE_NAME out of the server's settings first");
     await env.DB.batch([
       env.DB.prepare("UPDATE libraries SET workspace_id = NULL WHERE workspace_id = ?").bind(id),
       env.DB.prepare("DELETE FROM workspace_members WHERE workspace_id = ?").bind(id),
@@ -124,6 +144,7 @@ export async function ownerRoute(req: Request, env: Env, parts: string[]): Promi
 const IN_LIBRARY = new Set(["GET ", "GET head", "POST head", "POST commit", "POST changes", "POST restore", "GET log", "POST history", "GET live"]);
 
 export interface Routes {
+  create(who: Who, b: NewLibrary): Promise<Response>;
   library(who: Who, id: string, rest: string[]): Promise<Response>;
   objects(who: Who, parts: string[]): Promise<Response>;
 }
@@ -143,6 +164,13 @@ export async function memberRoute(req: Request, env: Env, who: Who, parts: strin
   if (m === "GET" && path === "libraries") {
     if (new URL(req.url).searchParams.get("deleted") === "1") return json({ libraries: [] });
     return json({ libraries: (await env.DB.prepare(`SELECT * FROM libraries WHERE ${shared} ORDER BY created_at`).bind(OWNER, email).all<any>()).results.map(ops.library) });
+  }
+  // A folder of their own is made in a workspace they are in, and is the owner's like the rest there.
+  if (m === "POST" && path === "libraries") {
+    const b = (await body<NewLibrary>(req)) ?? {};
+    if (b.workspace === undefined) fail("owner_only", "only the server's owner can make a folder outside a shared workspace");
+    await roomIn(env, b.workspace, email);
+    return to.create({ ...who, user: OWNER }, b);
   }
   if (parts[1] === "libraries" && parts[2]) {
     if (!(await env.DB.prepare(`SELECT 1 FROM libraries WHERE id = ? AND ${shared}`).bind(parts[2], OWNER, email).first())) fail("not_found", "no such library");

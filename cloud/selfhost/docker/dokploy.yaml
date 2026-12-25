@@ -15,6 +15,7 @@ services:
       GOOGLE_WEB_CLIENT_SECRET: ${GOOGLE_WEB_CLIENT_SECRET:-}
       GOOGLE_DOMAINS: ${GOOGLE_DOMAINS:-}
       OWNER_EMAIL: ${OWNER_EMAIL:-}
+      WORKSPACE_NAME: ${WORKSPACE_NAME:-}
       RESET_KEY: ${RESET_KEY:-}
     volumes: ["data:/data"]
     # Never give this one a domain or `ports`: only quiet-web may reach it.
@@ -26,6 +27,7 @@ services:
         FROM caddy:2
         COPY Caddyfile /etc/caddy/Caddyfile
         COPY site /srv
+        COPY brand /brand
     restart: unless-stopped
     depends_on: { quiet-sync: { condition: service_healthy } }
     environment:

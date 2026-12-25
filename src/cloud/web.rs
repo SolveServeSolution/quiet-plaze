@@ -650,13 +650,29 @@ fn notice_closed(cx: &mut App) {
     for id in closed { post("close", |o| set(o, "id", &id.as_str().into())) }
 }
 
+/// Whether the server has said which workspaces this person is in.
+pub fn workspaces_told() -> bool { PAGE.with(|p| p.borrow().workspaces.is_some()) }
+
+thread_local! { static LOGO_ASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// The company's logo (docs/selfhost/docker.md), asked for once; none there: its workspace keeps a letter.
+fn company_logo() {
+    if LOGO_ASKED.replace(true) { return }
+    wasm_bindgen_futures::spawn_local(async {
+        if let Ok(b) = crate::platform::fetch("/brand/logo.png").await { crate::spaces::set_logo(&b); PAGE.with(|p| p.borrow_mut().arrived = true); }
+    });
+}
+
 /// On a server's own site the sidebar's workspaces are the server's (cloud-teams.md): their folders open here by
 /// themselves, and the window follows (asked again next frame while there is none).
 fn follow_workspaces(cx: &mut App) {
     if !crate::platform::own_site() { return }
     let Some((shared, personal, front, join)) = PAGE.with(|p| {
         let mut p = p.borrow_mut();
-        let (all, owner) = (p.workspaces.clone()?, p.user.as_ref()?.id == api::OWNER);
+        let all = p.workspaces.clone()?;
+        // The company's own stands in for 个人, which then only shows with folders shared with nobody.
+        let company = all.iter().any(|w| w.id == api::COMPANY);
+        if company { company_logo() }
+        let owner = p.user.as_ref()?.id == api::OWNER && !company;
         let join: Vec<String> = p.libraries.iter().map(|l| l.id.clone()).filter(|l| all.iter().any(|w| w.libraries.contains(l)) && !p.opened.iter().any(|o| o.id == *l) && !p.joined.contains(l)).collect();
         p.joined.extend(join.iter().cloned());
         // (made, but not in the list yet: next time)
@@ -1118,17 +1134,14 @@ pub fn new_folder(name: &str, space: String) {
         return;
     }
     wasm_bindgen_futures::spawn_local(async move {
-        let made = call("POST", "/v1/libraries", Some(serde_json::json!({ "name": name, "format": api::FORMAT }))).await
+        let mut asked = serde_json::json!({ "name": name, "format": api::FORMAT });
+        if PAGE.with(|p| p.borrow().workspaces.iter().flatten().any(|w| w.id == space)) { asked["workspace"] = space.into() }
+        let shared = asked.get("workspace").is_some();
+        let made = call("POST", "/v1/libraries", Some(asked)).await
             .and_then(|v| serde_json::from_value::<Library>(v).map_err(|e| e.to_string()));
         match made {
             Ok(lib) => {
-                if let Some(w) = PAGE.with(|p| p.borrow().workspaces.iter().flatten().find(|w| w.id == space).cloned()) {
-                    let libraries: Vec<String> = w.libraries.into_iter().chain([lib.id.clone()]).collect();
-                    // not taken: the folder is there all the same, the owner's alone
-                    if let Err(e) = call("PATCH", &format!("/v1/workspaces/{space}"), Some(serde_json::json!({ "libraries": libraries }))).await {
-                        MAKE_FAILED.with(|f| *f.borrow_mut() = Some((crate::l10n::tr("文件夹没有共享", "The folder wasn’t shared").to_string(), e)));
-                    } else if let Some(all) = workspaces().await { PAGE.with(|p| p.borrow_mut().workspaces = Some(all)); }
-                }
+                if shared && let Some(all) = workspaces().await { PAGE.with(|p| p.borrow_mut().workspaces = Some(all)); }
                 WANT_OPEN.with(|w| *w.borrow_mut() = Some(lib.id.clone()));
                 post("open", |o| { set(o, "library", &lib.id.as_str().into()); set(o, "made", &serde_json::to_string(&lib).expect("encodes").into()); });
             }

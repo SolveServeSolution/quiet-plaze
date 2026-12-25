@@ -116,6 +116,7 @@ async function selfRoute(req: Request, env: Env, ctx: ExecutionContext): Promise
   return route(req, env, ctx, async (who) => {
     const parts = path.slice(1).split("/");
     if (who.user !== self.OWNER) return team.memberRoute(req, env, who, parts, {
+      create: (as, b) => newLibrary(env, as, b, protocol >= 3),
       library: (as, id, rest) => inLibrary(req, env, ctx, as, id, rest, url, protocol, protocol >= 3),
       objects: (as, p) => objects(req, env, as, env.ACCOUNT.get(env.ACCOUNT.idFromName(as.user)), p),
     });
@@ -123,6 +124,27 @@ async function selfRoute(req: Request, env: Env, ctx: ExecutionContext): Promise
     if (m === "POST" && path === "/v1/selfhost/key") return json(await self.rotate(env, base));
     return parts[1] === "workspaces" ? team.ownerRoute(req, env, parts) : null;
   });
+}
+
+/** `POST /v1/libraries`. `seals`: the app can encrypt. */
+async function newLibrary(env: Env, who: Who, b: NewLibrary, seals: boolean): Promise<Response> {
+  // An encrypted library (cloud-e2ee.md §7): no name, its sealed `meta` and its key boxes instead.
+  const sealed = b.enc === "x1";
+  if (b.enc !== undefined && b.enc !== "none" && !sealed) fail("bad_request", "enc");
+  if (sealed && (!e2ee(env) || !seals)) fail("upgrade_required", "end-to-end encryption isn't available here");
+  if (sealed && await ops.retired(env, who.user)) fail("upgrade_required", "update Quiet to keep syncing");
+  if (b.workspace !== undefined) { if (sealed) fail("bad_request", "a shared folder isn't end-to-end encrypted"); await team.roomIn(env, b.workspace, null); }
+  const name = sealed ? "" : typeof b.name === "string" ? b.name.trim().slice(0, 255) : "";
+  if ((!name && !sealed) || !Number.isSafeInteger(b.format)) fail("bad_request", "name and format");
+  // Its key and meta are bound to its id: a device makes the library, then puts them (PUT keys, PATCH meta).
+  if (sealed && b.meta !== undefined && !(typeof b.meta === "string" && b.meta.length > 0 && b.meta.length <= 8192)) fail("bad_request", "meta");
+  const libKeys = sealed && b.keys !== undefined ? keys.checkLibraryKeys(b.keys) : [];
+  if (b.format > P.format) fail("upgrade_required", "the folder's format is newer than the service's");
+  const id = newId("l_"), t = now();
+  const enc = sealed ? "x1" : "none", meta = sealed ? b.meta ?? null : null;
+  await env.DB.prepare("INSERT INTO libraries (id, user_id, name, format, enc, meta, workspace_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").bind(id, who.user, name, b.format, enc, meta, b.workspace ?? null, t, t).run();
+  if (libKeys.length) await keys.putLibraryKeys(env, id, libKeys);
+  return json(ops.library({ id, name, format: b.format, enc, meta, head: null, created_at: t, updated_at: t, bytes: 0, files: 0 }), 201);
 }
 
 /** `first`: a self-hosted server's say, once it is known who asks: its answer, or null for the service's own routes. */
@@ -181,25 +203,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, first?: (who
     if (url.searchParams.get("deleted") === "1") return json({ libraries: await ops.deletedLibraries(env, who.user) });
     return json({ libraries: await ops.libraries(env, who.user) });
   }
-  if (is("POST", "v1", "libraries")) {
-    const b = await body<NewLibrary>(req);
-    // An encrypted library (cloud-e2ee.md §7): no name, its sealed `meta` and its key boxes instead.
-    const sealed = b.enc === "x1";
-    if (b.enc !== undefined && b.enc !== "none" && !sealed) fail("bad_request", "enc");
-    if (sealed && (!e2ee(env) || !seals)) fail("upgrade_required", "end-to-end encryption isn't available here");
-    if (sealed && await ops.retired(env, who.user)) fail("upgrade_required", "update Quiet to keep syncing");
-    const name = sealed ? "" : typeof b.name === "string" ? b.name.trim().slice(0, 255) : "";
-    if ((!name && !sealed) || !Number.isSafeInteger(b.format)) fail("bad_request", "name and format");
-    // Its key and meta are bound to its id: a device makes the library, then puts them (PUT keys, PATCH meta).
-    if (sealed && b.meta !== undefined && !(typeof b.meta === "string" && b.meta.length > 0 && b.meta.length <= 8192)) fail("bad_request", "meta");
-    const libKeys = sealed && b.keys !== undefined ? keys.checkLibraryKeys(b.keys) : [];
-    if (b.format > P.format) fail("upgrade_required", "the folder's format is newer than the service's");
-    const id = newId("l_"), t = now();
-    const enc = sealed ? "x1" : "none", meta = sealed ? b.meta ?? null : null;
-    await env.DB.prepare("INSERT INTO libraries (id, user_id, name, format, enc, meta, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").bind(id, who.user, name, b.format, enc, meta, t, t).run();
-    if (libKeys.length) await keys.putLibraryKeys(env, id, libKeys);
-    return json(ops.library({ id, name, format: b.format, enc, meta, head: null, created_at: t, updated_at: t, bytes: 0, files: 0 }), 201);
-  }
+  if (is("POST", "v1", "libraries")) return newLibrary(env, who, await body<NewLibrary>(req), seals);
   if (is("POST", "v1", "libraries", "*", "undelete")) return json(await ops.undeleteLibrary(env, who.user, parts[2]));
   if (is("POST", "v1", "libraries", "*", "purge")) return json(await ops.purgeLibrary(env, who.user, parts[2]));
   if (is("GET", "v1", "me", "space")) return json(await ops.space(env, who.user));

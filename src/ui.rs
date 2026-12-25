@@ -313,6 +313,15 @@ pub fn sidebar_opener(id: &'static str) -> crate::design::Button {
     if theme::traffic_lights() { crate::design::Button::ghost(id).icon("sidebar").no_drag() } else { header_icon(id, "sidebar") }
 }
 
+/// A square picture resampled once to `side` pixels.
+pub(crate) fn shrunk(bytes: &[u8], side: u32) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    let mut buf = image::imageops::resize(&image::load_from_memory(bytes).ok()?.into_rgba8(), side, side, image::imageops::FilterType::Lanczos3);
+    for px in buf.pixels_mut() {
+        px.0.swap(0, 2);
+    }
+    Some(std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(buf)])))
+}
+
 #[cfg(test)]
 mod cap_tests {
     use super::pick_cap;

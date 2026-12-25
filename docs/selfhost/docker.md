@@ -45,7 +45,7 @@ The server's address is also Quiet in the browser: open `https://<QUIET_DOMAIN>`
 Signed out, it is a sign-in page and nothing else.
 
 - **The owner:** Sign in with Google as `OWNER_EMAIL`, or choose Sign in with the server’s key and paste `QUIET_KEY`.
-- **Members:** Sign in with Google, once the web client [below](#google-sign-in) is set up. The workspaces they are in are in the menu at the top of the sidebar, their folders below it; those shared later appear by themselves. Only the owner makes top-level folders: one made with a shared workspace in front belongs to it.
+- **Members:** Sign in with Google, once the web client [below](#google-sign-in) is set up. The workspaces they are in are in the menu at the top of the sidebar, their folders below it; those shared later appear by themselves. A top-level folder made with a shared workspace in front belongs to it: anyone in it can make one; renaming and deleting them is the owner's.
 - The server's own page is at `/server`.
 - Not on the web: workspaces of your own, apart from the server's shared ones, folders on the computer, global shortcuts and printing.
 
@@ -82,7 +82,9 @@ With this, anyone with a Google account at your company's domain can sign in to 
 
 The machine must be able to reach Google.
 
-**Sharing.** The owner, on the web: the menu at the top of the sidebar › New Workspace…; on a computer: Settings › Sync › Shared Workspaces › New Shared Workspace… Name it and tick folders that already sync. **Everyone at** your domain is on to begin with: whoever signs in is in the workspace. Turn it off to add people by their address instead. Members can edit everything in it; only the owner changes its folders and people.
+**One workspace for the company.** Set `WORKSPACE_NAME`, and the server makes a workspace by that name with everyone who signs in in it: they land there, and can add folders. The owner's folders shared with nobody stay theirs, under Personal, until put in it (the menu at the top of the sidebar › Edit). Its logo, on the web, is `cloud/selfhost/docker/brand/logo.png` (square; none there: a letter).
+
+**Sharing.** The owner, on the web: the menu at the top of the sidebar › New Workspace…; on a computer: Settings › Sync › Shared Workspaces › New Shared Workspace… Name it and tick folders that already sync. **Everyone at** your domain is on to begin with: whoever signs in is in the workspace. Turn it off to add people by their address instead. Members can edit everything in it and, on the web, add folders; only the owner takes folders out, and changes its people.
 
 **Joining.** On the web: open `https://<QUIET_DOMAIN>` and Sign in with Google. On a member's computer: Settings › Sync, turn on Cloud Sync, choose their own server, paste `https://<QUIET_DOMAIN>`, then Sign in with Google and Open on This Computer. Not on a phone yet.
 

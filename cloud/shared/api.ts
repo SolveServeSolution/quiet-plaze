@@ -115,7 +115,8 @@ export interface Library {
 /** `GET /v1/libraries?deleted=1`: libraries deleted in the last 30 days, which can still be brought back. */
 export interface DeletedLibrary extends Library { deleted: number; purge_at: number }
 export interface DeletedLibraries { libraries: DeletedLibrary[] }
-export interface NewLibrary { name: string; format: number; enc?: string; meta?: string; keys?: LibraryKey[] }
+/** `workspace` (a self-hosted server): the shared workspace it is made in; a member's always is in one. */
+export interface NewLibrary { name: string; format: number; enc?: string; meta?: string; keys?: LibraryKey[]; workspace?: string }
 
 // ---- End-to-end encryption (docs/design/cloud-e2ee.md §6, §7): what the devices keep here, sealed or signed ----
 

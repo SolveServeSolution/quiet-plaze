@@ -166,24 +166,26 @@ impl Spaces {
         open.iter().filter(|k| self.list.spaces.iter().filter(|s| s.folders.contains(k)).all(|s| s.id == id)).cloned().collect()
     }
     /// On the site of a server of one's own (cloud-teams.md) the workspaces are that server's: each of `shared`
-    /// (its id there, name and folders), after 个人 with the folders of `open` in none of them (only when there
-    /// are any, or `personal`: the owner makes folders of their own). The order, tabs and sidebar each had stay.
+    /// (its id there, name and folders), and 个人 with the folders of `open` in none of them: first when `personal`
+    /// (the owner makes folders of their own), else last and only when there are any. The order, tabs and sidebar each had stay.
     fn following(&self, shared: &[(String, String, Vec<String>)], personal: bool, open: &[String]) -> List {
         let had = &self.list.spaces;
         let fill = |s: &mut Space, now: Vec<String>| { s.folders.retain(|k| now.contains(k)); let new: Vec<String> = now.into_iter().filter(|k| !s.folders.contains(k)).collect(); s.folders.extend(new); };
         let rest: Vec<String> = open.iter().filter(|k| !shared.iter().any(|x| x.2.contains(k))).cloned().collect();
-        let mut spaces = vec![];
-        if personal || !rest.is_empty() || shared.is_empty() {
+        let own = (personal || !rest.is_empty() || shared.is_empty()).then(|| {
             let mut own = had.iter().find(|s| s.name.is_empty()).cloned().unwrap_or_else(|| Space { id: new_id(), ..Default::default() });
             fill(&mut own, rest);
-            spaces.push(own);
-        }
+            own
+        });
+        let (first, last) = if personal { (own, None) } else { (None, own) };
+        let mut spaces: Vec<Space> = first.into_iter().collect();
         for (id, name, folders) in shared {
             let mut s = had.iter().find(|s| s.id == *id).cloned().unwrap_or_else(|| Space { id: id.clone(), color: Some(spaces.len() as u8), ..Default::default() });
             s.name = name.clone();
             fill(&mut s, folders.clone());
             spaces.push(s);
         }
+        spaces.extend(last);
         let active = spaces.iter().find(|s| s.id == self.list.active).unwrap_or(&spaces[0]).id.clone();
         List { v: VERSION, active, open: vec![], spaces }
     }
@@ -289,7 +291,12 @@ mod tests {
         m.follow(&[team(&["b"])], false, &keys(&["b"]));
         assert_eq!((ids(&m), m.active()), (vec!["w_team".to_string()], "w_team"));
         m.follow(&[team(&[])], false, &keys(&["b"]));
-        assert_eq!((m.all().len(), m.all()[0].folders.clone(), m.active()), (2, keys(&["b"]), "w_team"));
+        assert_eq!((m.all().len(), m.all()[1].folders.clone(), m.active()), (2, keys(&["b"]), "w_team"));
+        // it comes after the server's, one of which is in front to begin with
+        assert_eq!(ids(&m)[0], "w_team");
+        let mut n = at(&dir, &["b"]);
+        n.follow(&[team(&[])], false, &[]);
+        assert_eq!((ids(&n), n.active()), (vec!["w_team".to_string()], "w_team"));
     }
 
     #[test]
