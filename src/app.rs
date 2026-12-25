@@ -2981,6 +2981,16 @@ impl Workspace {
         if let Some(gate) = crate::cloud::ui::mobile::sign_in_gate(cx) && (gate || !crate::cloud::Cloud::ready(cx)) {
             return div().size_full().bg(crate::design::color::background()).child(crate::cloud::ui::mobile::sign_in_page(gate, crate::settings::about_icon(), self.email_login.as_ref().map(|l| l.view.clone().into()), crate::cloud::ui::act::on(), window, cx)).into_any_element();
         }
+        // A server's own site, signed out: likewise.
+        #[cfg(target_family = "wasm")]
+        if let Some(google) = crate::cloud::web::signing_in() {
+            crate::web_boot::drawn();
+            let i = crate::settings::own_server::inputs(cx);
+            // it comes after the first frame (build.rs `LATE`)
+            let mark = crate::assets::get("branding/app-icon-352.png").map(|_| crate::settings::about_icon());
+            let page = crate::cloud::ui::own::site_page(google, crate::cloud::Cloud::status(cx), mark, i.connect, i.connect_open, &crate::cloud::ui::act::on());
+            return page.children(crate::design::toast::toaster(window, cx)).into_any_element();
+        }
         // No page picked: the default folder's page (iOS: the top-level folder read in last, `start_top`);
         // with no folder open, the empty state. There is no page above the top-level folders.
         self.settle_default(cx);

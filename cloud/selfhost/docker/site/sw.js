@@ -11,11 +11,11 @@
 //   in "quiet-view" by the page (src/web.rs `kept_for_view`): the tab and the PDF viewer show
 //   the name, not a blob link's UUID. Kept half an hour, as the blob link was.
 // - Nothing else is touched: the service (/v1), signing in, the account page, other sites.
-const BUILD = "66bca50e0648";
-const FILES = ["/a/Inter-LICENSE.262481e84452.txt", "/a/JetBrainsMono-LICENSE.30f0c136e3c8.txt", "/a/NotoSansArabic-LICENSE.7d306222a880.txt", "/a/ahead.51dadeeda3cf.js", "/a/boot.643ceb243f85.js", "/a/cloud.11aa7fab9066.css", "/a/quiet_sync.7e49935e6085.js", "/a/sync-worker.388de8e433a0.js", "/z/Inter-Bold.288316099b1e.ttf", "/z/Inter-BoldItalic.948405a16cdc.ttf", "/z/Inter-Italic.bbc051dd204b.ttf", "/z/Inter-Medium.97ad806f526e.ttf", "/z/Inter-MediumItalic.51c2c8d7c36f.ttf", "/z/Inter-Regular.40d692fce188.ttf", "/z/Inter-SemiBold.78a843fade9d.ttf", "/z/Inter-SemiBoldItalic.eff2930c3d3b.ttf", "/z/JetBrainsMono-Bold.5590990c82e0.ttf", "/z/JetBrainsMono-Italic.9d0a1f7a708e.ttf", "/z/JetBrainsMono-Regular.a0bf60ef0f83.ttf", "/z/NotoSansArabic-Regular.8126a1a3cff1.ttf", "/z/assets-late.557b76dcf323.bin", "/z/guides.bbafa3e6c293.bin", "/z/quiet_sync_bg.16897e1f5573.wasm"];
+const BUILD = "187d219f9215";
+const FILES = ["/a/Inter-LICENSE.262481e84452.txt", "/a/JetBrainsMono-LICENSE.30f0c136e3c8.txt", "/a/NotoSansArabic-LICENSE.7d306222a880.txt", "/a/ahead.51dadeeda3cf.js", "/a/boot.dea4579d817b.js", "/a/cloud.73b0e3e5645a.css", "/a/quiet_sync.7e49935e6085.js", "/a/sync-worker.388de8e433a0.js", "/z/Inter-Bold.288316099b1e.ttf", "/z/Inter-BoldItalic.948405a16cdc.ttf", "/z/Inter-Italic.bbc051dd204b.ttf", "/z/Inter-Medium.97ad806f526e.ttf", "/z/Inter-MediumItalic.51c2c8d7c36f.ttf", "/z/Inter-Regular.40d692fce188.ttf", "/z/Inter-SemiBold.78a843fade9d.ttf", "/z/Inter-SemiBoldItalic.eff2930c3d3b.ttf", "/z/JetBrainsMono-Bold.5590990c82e0.ttf", "/z/JetBrainsMono-Italic.9d0a1f7a708e.ttf", "/z/JetBrainsMono-Regular.a0bf60ef0f83.ttf", "/z/NotoSansArabic-Regular.8126a1a3cff1.ttf", "/z/assets-late.557b76dcf323.bin", "/z/guides.bbafa3e6c293.bin", "/z/quiet_sync_bg.16897e1f5573.wasm"];
 // The editor's two builds (with WebGL2, or WebGPU only): web/boot.js registers this as
 // sw.js?editor=webgpu|gl, and the one it takes is kept with FILES.
-const EDITORS = {"gl": ["/a/quiet_md.a2c9aa66e81f.js", "/z/quiet_md_bg.0b797893839d.wasm"], "webgpu": ["/a/quiet_md_webgpu.bd35ec4c3601.js", "/z/quiet_md_webgpu_bg.3ab35509540d.wasm"]};
+const EDITORS = {"gl": ["/a/quiet_md.38343509ec3d.js", "/z/quiet_md_bg.bf8bd889ed4d.wasm"], "webgpu": ["/a/quiet_md_webgpu.bb008e88df51.js", "/z/quiet_md_webgpu_bg.d2c3ef9cd950.wasm"]};
 const EDITOR = EDITORS[new URL(location.href).searchParams.get("editor")] || EDITORS.gl;
 const SHELL = "quiet-shell", KEEP = `quiet-a-${BUILD}`;
 

@@ -181,7 +181,9 @@ function skeleton() {
   // The whole window as it was at the end of the last visit, when it is the same size now: shown at
   // once, and the editor's first frame (the same picture, live) takes its place without a fade.
   let full = null;
-  try { full = JSON.parse(localStorage.getItem("quiet.full") || "null"); } catch {}
+  // The site of a server of one's own, signed out (or just signed in): its sign-in page has no sidebar and no note.
+  const plain = window.QUIET_OWN && !shell.user;
+  if (!plain) try { full = JSON.parse(localStorage.getItem("quiet.full") || "null"); } catch {}
   if (full?.v === 1 && full.w === innerWidth && full.h === innerHeight && Math.abs(full.dpr - devicePixelRatio) < 0.01 && full.dark === dark0 && String(full.url).startsWith("data:image/webp")) {
     root.classList.add("full");
     const img = el("img"); img.alt = ""; img.setAttribute("elementtiming", "quiet-picture"); img.src = full.url; img.decoding = "sync";
@@ -235,7 +237,7 @@ function skeleton() {
   const track = el("div", "track"), bar = el("i");
   track.append(bar);
   note.append(track, page);
-  root.append(side, note);
+  if (plain) { page.remove(); note.classList.add("plain"); root.append(note); } else root.append(side, note);
   document.body.prepend(root);
   // Once the editor has drawn its window under it: the sidebar goes at once (its names
   // and the account row over the same ones drawn by the editor would read doubled while

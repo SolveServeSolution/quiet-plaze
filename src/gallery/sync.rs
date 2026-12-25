@@ -160,6 +160,12 @@ pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
         .child(item("反过来：这里已换成另一台的，折叠里是我的", conflict::bar_el("g-bar-5", &conflict::Bar { reverse: true, ..bar(blocks.clone(), "Ship the beta on Thursday.", 1) }, true, true, say(cx), |_, _| {}).w(px(640.))))
         .child(item("编辑时 Agent 也改了同一段（保存时合并）", conflict::bar_el("g-bar-6", &conflict::Bar { outside: true, device: "Claude Code".into(), ..bar(blocks.clone(), "Ship the beta on Friday.", 1) }, false, true, say(cx), |_, _| {}).w(px(640.))));
 
+    // a server's own site, signed out (the web): asking it, Google, a refusal with the key's box open, no Google
+    let site = |google: Option<bool>, open: bool, failed: Option<&str>| div().w(px(420.)).h(px(440.)).border_1().border_color(color::border()).child(crate::cloud::ui::own::site_page(google,
+        &CloudStatus { setup: failed.map(|m| Setup::Failed { message: m.into() }), ..Default::default() }, Some("branding/google-g.svg".into()), crate::design::Field::new("g-site-key").w_full().into_any_element(), open, &on));
+    let sites = row().child(item("还没答", site(None, false, None))).child(item("Google", site(Some(true), false, None)))
+        .child(item("没登进去，钥匙打开", site(Some(true), true, Some("This account isn’t from the company.")))).child(item("没有 Google", site(Some(false), false, None)));
+
     let comps = row()
         .child(item("Progress 0 / 40% / 15%+5% / 100%", div().w(px(240.)).flex().flex_col().gap(px(12.)).child(Progress::new(0.)).child(Progress::new(0.4)).child(Progress::new(0.15).then(0.05)).child(Progress::new(1.))))
         .child(item("Avatar 32 / 40 / 无名字", div().flex().items_center().gap(px(12.)).child(Avatar::new("Han Meimei")).child(Avatar::new("韩梅梅").sized(40.)).child(Avatar::new(""))))
@@ -171,6 +177,7 @@ pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
 
     div().flex().flex_col().gap(px(32.))
         .child(group("可操作：设置 › 同步（切换状态）", live))
+        .child(group("状态对照：服务器自己的网页，未登录", sites))
         .child(group("状态对照：文件夹的各种同步状态", div().child(rows(states, "g-sync-states"))))
         .child(group("状态对照：需要处理的每种原因（页顶的提示，一句话加按钮）", div().w(px(640.)).flex().flex_col().gap(px(12.)).children(page::alerts(&CloudStatus { folders: attention, usage: Some(fdl_core::remote::cloud::api::Usage { current: 1 << 30, history: 0, quota, pending: 0 }), ..Default::default() }, &on))))
         .child(group("状态对照：侧栏标记", marks))

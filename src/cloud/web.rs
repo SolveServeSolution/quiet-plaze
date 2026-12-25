@@ -536,7 +536,7 @@ pub fn pump(cx: &mut App) {
                 .description(crate::l10n::tr("这里的副本已清除，云端的文件夹都还在。重新登录就能接着用。", "Its copies here are cleared; your folders are still in the cloud. Sign in again to pick up where you left off."))), cx);
         }
     }
-    if SETTINGS_ASKED.get() && PAGE.with(|p| std::mem::take(&mut p.borrow_mut().want_sync)) { super::ask(super::Ask::OpenSync, cx); }
+    if SETTINGS_ASKED.get() && PAGE.with(|p| std::mem::take(&mut p.borrow_mut().want_sync)) && signing_in().is_none() { super::ask(super::Ask::OpenSync, cx); }
     // The session ended with unsynced files here: sign in again, download them, or clear (src/trash.rs).
     if let Some(files) = PAGE.with(|p| p.borrow_mut().stale.take()) {
         let shown: Vec<String> = files.iter().map(|f| f.trim_start_matches(CLOUD_ROOT).trim_start_matches(LOCAL_ROOT).trim_start_matches('/').to_string()).collect();
@@ -1278,11 +1278,22 @@ impl Page {
 /// The server whose site this is, and whether it takes Google sign-ins here.
 pub fn site() -> Option<(String, bool)> { crate::platform::own_site().then(|| (origin(), PAGE.with(|p| p.borrow().google()))) }
 
+/// A server's own site, signed out: the sign-in page is the whole window (`ui::own::site_page`), with whether the
+/// server takes Google sign-ins once it has said. Not while folders are open here: a session that ended with
+/// edits not sent leaves them in reach.
+pub fn signing_in() -> Option<Option<bool>> {
+    PAGE.with(|p| { let p = p.borrow(); (crate::platform::own_site() && p.user.is_none() && p.opened.is_empty()).then(|| p.site.is_some().then(|| p.google())) })
+}
+
 /// On a server's own site: how to sign in there.
 fn ask_site() {
     wasm_bindgen_futures::spawn_local(async {
-        let Some(info) = call("GET", "/v1/status", None).await.ok().and_then(|v| serde_json::from_value::<api::Status>(v).ok()).and_then(|s| s.server) else { return };
-        PAGE.with(|p| { let mut p = p.borrow_mut(); if let Some(s) = p.server.as_mut().filter(|s| s.info.is_none()) { s.info = Some(info.clone()) } p.site = Some(info); p.status_changed = true; });
+        // The sign-in page waits for the answer: asked again until there is one.
+        let info = loop {
+            if let Some(i) = call("GET", "/v1/status", None).await.ok().and_then(|v| serde_json::from_value::<api::Status>(v).ok()).and_then(|s| s.server) { break i }
+            sleep(3000).await
+        };
+        PAGE.with(|p| { let mut p = p.borrow_mut(); if let Some(s) = p.server.as_mut().filter(|s| s.info.is_none()) { s.info = Some(info.clone()) } p.site = Some(info); (p.status_changed, p.arrived) = (true, true); });
     });
 }
 
@@ -1310,6 +1321,7 @@ pub fn connect(text: &str, _cx: &mut App) {
     let link = format!("{}/pair#{}", origin(), text.trim());
     let text = if crate::platform::own_site() && !text.contains(['/', '#']) && Connection::parse(&link).is_some() { link.as_str() } else { text };
     let Some(c) = Connection::parse(text) else {
+        if crate::platform::own_site() { return own_failed(super::ui::own::what_link_is()) }
         // the server's address alone: what's missing and where to get it
         if let Some(base) = fdl_core::remote::cloud::local::address_only(text) { return set_setup(Some(Setup::Address { base, cloudflare: false, google: false })) }
         return own_failed(super::ui::own::not_a_link());
@@ -1322,7 +1334,7 @@ pub fn connect(text: &str, _cx: &mut App) {
     let rx = request("connect", &[&c.link()]);
     wasm_bindgen_futures::spawn_local(async move {
         match rx.await {
-            Ok(Ok(_)) => { send_edits(); go("/?settings=sync") }
+            Ok(Ok(_)) => { send_edits(); go(if crate::platform::own_site() { "/" } else { "/?settings=sync" }) }
             Ok(Err(e)) => own_failed(connect_error(&e, &host)),
             Err(_) => own_failed("the sync worker stopped"),
         }

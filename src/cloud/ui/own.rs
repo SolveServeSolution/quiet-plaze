@@ -75,6 +75,31 @@ pub fn address_card(base: &str, cloudflare: bool, google: bool, on: &OnAct, conn
                 .when(cancel, |d| d.child(Button::ghost("sync-own-address-cancel").sized(ButtonSize::Sm).label(tr("取消", "Cancel")).on_click(send(on, Act::DismissSetup)))))))
 }
 
+/// The whole window on a server's own site, signed out (`cloud::web::signing_in`): its Google sign-in, and the
+/// owner's key a link away (`open`; at once with no Google). `google`: whether it takes those, None until it has answered.
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+pub fn site_page(google: Option<bool>, s: &CloudStatus, mark: Option<ImageSource>, connect: AnyElement, open: bool, on: &OnAct) -> Div {
+    let busy = matches!(s.setup, Some(Setup::Connecting));
+    let failed = match &s.setup { Some(Setup::Failed { message }) => Some(message.clone()), _ => None };
+    let col = div().w_full().max_w(px(360.)).flex().flex_col().items_center().gap(px(12.))
+        .child(div().size(px(64.)).flex_none().children(mark.map(|m| img(m).size_full())))
+        .child(div().pb(px(4.)).text_size(px(22.)).line_height(px(30.)).font_weight(FontWeight::SEMIBOLD).text_color(color::foreground()).child(crate::localized_format!("登录 {}", "Sign in to {}", "Quiet")));
+    let col = match google {
+        None => col.child(div().flex().items_center().gap(px(8.)).child(Spinner::new(14.).id("site-sign-in-spin")).child(muted(tr("正在连接…", "Connecting…")))),
+        Some(google) => col
+            .when(google, |d| d
+                .child(muted(tr("用公司的 Google 账号登录这台服务器。登录后能看到和你共享的工作区。", "Sign in to this server with your company Google account. You’ll see the workspaces shared with you.")).text_center())
+                .child(Button::outline("site-sign-in-google").sized(ButtonSize::Lg).w_full().mt(px(8.)).child(img("branding/google-g.svg").size(px(16.)).flex_none()).label(tr("用 Google 登录", "Sign in with Google")).disabled(busy).on_click(send(on, Act::GoogleHere(String::new())))))
+            .children(failed.map(|m| muted(m).text_center().text_color(color::destructive())))
+            .when(google && !open, |d| d.child(Button::link("site-sign-in-key").sized(ButtonSize::Sm).label(tr("用服务器的钥匙登录", "Sign in with the server’s key")).on_click(send(on, Act::ShowConnect))))
+            .when(!google || open, |d| d.when(google, |d| d.child(Separator::new()))
+                .child(muted(what_link_is()).text_center())
+                .child(div().w_full().flex().items_center().gap(px(8.)).child(div().flex_1().min_w_0().child(connect))
+                    .child(Button::outline("sync-own-connect").label(if busy { tr("正在连接…", "Connecting…") } else { tr("连接", "Connect") }).disabled(busy).on_click(send(on, Act::Connect))))),
+    };
+    div().size_full().bg(color::background()).font_family(crate::theme::ui_family()).px(px(24.)).flex().items_center().justify_center().child(col)
+}
+
 /// Servers of one's own this device was connected to and isn't now, each with 重新连接.
 pub(crate) fn known_group(s: &CloudStatus, on: &OnAct) -> Option<AnyElement> {
     if s.known.is_empty() { return None }

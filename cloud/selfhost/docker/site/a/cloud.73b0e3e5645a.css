@@ -38,6 +38,7 @@ canvas { display: block; width: 100%; height: 100%; outline: none; }
 /* The drifting light over the grey, as the app's own loading layer (src/loading.rs). */
 .sk .note::after, .sk .side::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, var(--light) 50%, transparent 70%); background-size: 250% 100%; animation: sk-light 1.6s ease-in-out infinite; pointer-events: none; }
 .sk .side { position: relative; }
+.sk .note.plain { background: none; } .sk .note.plain::after { display: none; }
 .sk .page { max-width: 720px; margin: 96px auto 0; padding: 0 48px; display: flex; flex-direction: column; gap: 14px; animation: sk-in 0.45s 0.1s ease both; }
 .sk .page .title { height: 26px; width: 42%; border-radius: 7px; margin-bottom: 18px; }
 .sk .page .gap { height: 8px; background: none; }

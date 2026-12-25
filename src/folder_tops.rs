@@ -140,26 +140,29 @@ pub(crate) fn menu(m: Menu, on_move: impl Fn(&MouseMoveEvent, &mut Window, &mut 
 }
 
 /// The sidebar with no top-level folder open: a way to open one (a new one is made in the open
-/// panel). `cloud`: a phone's note, its folders coming from the account (none: a computer's).
-pub(crate) fn empty_sidebar(cloud: Option<&'static str>, to: &OnAct) -> Div {
+/// panel). `cloud`: a phone's note, its folders coming from the account (none: a computer's). `waiting`: what a
+/// member on a server's own site waits for (the folders there are its owner's to make).
+pub(crate) fn empty_sidebar(cloud: Option<&'static str>, waiting: Option<String>, to: &OnAct) -> Div {
     let button = |id: &'static str, label: &'static str| MenuItem::new(id).label(label);
-    let note = |s: &'static str| div().px(px(8.)).pb(px(6.)).text_size(px(crate::theme::ui_font())).line_height(px(crate::theme::ui_font() + 7.)).text_color(Theme::text_caption()).child(s);
+    let note = |s: SharedString| div().px(px(8.)).pb(px(6.)).text_size(px(crate::theme::ui_font())).line_height(px(crate::theme::ui_font() + 7.)).text_color(Theme::text_caption()).child(s);
     // iOS holds the account's cloud folders: they come down by themselves, not from a folder picked here.
     if let Some(s) = cloud {
         return div().flex().flex_col().gap(px(2.)).px(px(4.)).pt(px(12.))
-            .child(note(s))
+            .child(note(s.into()))
             .child(button("empty-cloud-new", tr("新建文件夹", "New Folder")).on_click(ask(to, Act::CloudNewFolder)));
     }
+    if let Some(s) = waiting { return div().px(px(4.)).pt(px(12.)).child(note(s.into())) }
     div().flex().flex_col().gap(px(2.)).px(px(4.)).pt(px(12.))
-        .child(note(tr("还没有打开任何文件夹。笔记就是文件夹里的文件。", "No folder is open yet. Your notes are the files in a folder.")))
+        .child(note(tr("还没有打开任何文件夹。笔记就是文件夹里的文件。", "No folder is open yet. Your notes are the files in a folder.").into()))
         .child(button("empty-open", crate::local_folders::add_folder_label()).on_click(ask(to, Act::AddFolder)))
 }
 
-/// The main area with no top-level folder open (2.8), centred: what to do first.
-pub(crate) fn empty_main(to: &OnAct) -> Div {
+/// The main area with no top-level folder open (2.8), centred: what to do first (`waiting`: as in [`empty_sidebar`]).
+pub(crate) fn empty_main(waiting: Option<String>, to: &OnAct) -> Div {
+    let make = waiting.is_none();
     div().flex_1().flex().flex_col().items_center().justify_center().pb(px(64.)).px(px(16.))
         .child(img(crate::trash::illus_for("illus/empty-list.svg")).size(px(120.)))
-        .child(div().mt(px(16.)).text_size(px(13.)).line_height(px(20.)).text_color(Theme::text_caption()).child(tr("还没有打开任何文件夹。笔记就是文件夹里的文件。", "No folder is open yet. Your notes are the files in a folder.")))
-        .child(div().mt(px(20.)).flex().gap(px(8.))
-            .child(crate::design::Button::primary("empty-main-open").label(crate::local_folders::add_folder_label()).on_click(ask(to, Act::AddFolder))))
+        .child(div().mt(px(16.)).text_size(px(13.)).line_height(px(20.)).text_center().text_color(Theme::text_caption()).child(waiting.unwrap_or_else(|| tr("还没有打开任何文件夹。笔记就是文件夹里的文件。", "No folder is open yet. Your notes are the files in a folder.").into())))
+        .when(make, |d| d.child(div().mt(px(20.)).flex().gap(px(8.))
+            .child(crate::design::Button::primary("empty-main-open").label(crate::local_folders::add_folder_label()).on_click(ask(to, Act::AddFolder)))))
 }

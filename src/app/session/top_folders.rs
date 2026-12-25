@@ -48,7 +48,8 @@ impl Workspace {
         self.row_menu = None;
         if self.still_loading(cx) { return }
         // The web has no folders to pick: 新建文件夹, named in a dialog (`crate::cloud::web::new_folder`).
-        if cfg!(target_family = "wasm") { return self.new_folder_dialog(window, cx) }
+        // Not for a member on a server's own site: its folders are the owner's to make.
+        if cfg!(target_family = "wasm") { return if crate::cloud::Cloud::status(cx).member { cx.notify() } else { self.new_folder_dialog(window, cx) } }
         let paths = pick(cx);
         cx.spawn_in(window, async move |this, cx| {
             let Some(paths) = paths.await else { return };
@@ -394,11 +395,11 @@ impl Workspace {
             if s.usage.is_some() && s.elsewhere.is_empty() { tr("新建一个文件夹开始写。它会同步到云端，在电脑上的 Quiet 里也能打开。", "Make a folder to start writing. It syncs to the cloud, and opens in Quiet on your computer too.") }
             else { tr("你的文件夹会自动同步到这台设备，到了就出现在这里。", "Your folders sync to this device by themselves and show up here once they arrive.") }
         });
-        crate::folder_tops::empty_sidebar(cloud, &self.tops_to(cx))
+        crate::folder_tops::empty_sidebar(cloud, crate::cloud::ui::shared::waiting(crate::cloud::Cloud::status(cx)), &self.tops_to(cx))
     }
 
     /// The main area with no top-level folder open (`folder_tops::empty_main`).
-    pub(crate) fn empty_main(&self, cx: &mut Context<Self>) -> Div { crate::folder_tops::empty_main(&self.tops_to(cx)) }
+    pub(crate) fn empty_main(&self, cx: &mut Context<Self>) -> Div { crate::folder_tops::empty_main(crate::cloud::ui::shared::waiting(crate::cloud::Cloud::status(cx)), &self.tops_to(cx)) }
 
     /// Where the top-level folders' rows ask (`folder_tops::Act`).
     fn tops_to(&self, cx: &Context<Self>) -> crate::folder_tops::OnAct {

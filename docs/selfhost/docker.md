@@ -42,7 +42,9 @@ Dokploy's proxy already has ports 80 and 443 and gets the certificate, so it use
 
 The server's address is also Quiet in the browser: open `https://<QUIET_DOMAIN>`. It is this repository's web client, signed in to this server and no other, with data tables (boards and timelines too). It is not app.quiet.md, which runs Quiet's own code and stores nothing here.
 
-- **The owner:** in Settings › Sync, paste `QUIET_KEY` and Connect.
+Signed out, it is a sign-in page and nothing else.
+
+- **The owner:** Sign in with Google as `OWNER_EMAIL`, or choose Sign in with the server’s key and paste `QUIET_KEY`.
 - **Members:** Sign in with Google, once the web client [below](#google-sign-in) is set up. The workspaces they are in are in the menu at the top of the sidebar, their folders below it; those shared later appear by themselves. Only the owner makes top-level folders: one made with a shared workspace in front belongs to it.
 - The server's own page is at `/server`.
 - Not on the web: workspaces of your own, apart from the server's shared ones, folders on the computer, global shortcuts and printing.

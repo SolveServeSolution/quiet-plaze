@@ -22,6 +22,18 @@ pub fn missing(s: &CloudStatus, w: &Workspace) -> Vec<(String, String)> { s.else
 /// Who a workspace that is everyone's is for.
 fn everyone(domains: &[String]) -> String { crate::localized_format!("{} 的所有人", "Everyone at {}", domains.join(", ")) }
 
+fn ask_owner(s: &CloudStatus) -> String {
+    let email = match &s.account { AccountState::SignedIn { email, .. } => email.as_str(), _ => "" };
+    crate::localized_format!("请服务器的主人把 {} 加到一个共享工作区里。", "Ask the server’s owner to add {} to a shared workspace.", email)
+}
+
+/// Said in place of 新建文件夹 to a member on the server's own site with no folder there: they come from its owner.
+pub fn waiting(s: &CloudStatus) -> Option<String> {
+    if !(crate::platform::web_client() && s.member) { return None }
+    Some(if s.workspaces.is_empty() { format!("{}\n{}", tr("还没有工作区和你共享", "Nothing is shared with you yet"), ask_owner(s)) }
+        else { tr("你的文件夹会自动同步到这台设备，到了就出现在这里。", "Your folders sync to this device by themselves and show up here once they arrive.").into() })
+}
+
 /// The group; None where there is nothing to share with (no Google sign-in on the server).
 pub fn group_of(s: &CloudStatus, on: &OnAct) -> Option<Div> {
     let google = s.server.as_ref()?.info.as_ref().is_some_and(|i| i.google.is_some());
@@ -35,8 +47,7 @@ pub fn group_of(s: &CloudStatus, on: &OnAct) -> Option<Div> {
             .when(s.member && !missing(s, w).is_empty(), |i| i.child(button("shared-open", if crate::platform::web_client() { tr("在这个浏览器中打开", "Open in this browser") } else { tr("在这台电脑上打开", "Open on This Computer") }, Act::OpenShared(w.id.clone()))))).into_any_element()
     }).collect();
     if s.member && rows.is_empty() {
-        let email = match &s.account { AccountState::SignedIn { email, .. } => email.as_str(), _ => "" };
-        rows.push(div().w_full().child(Item::new(tr("还没有工作区和你共享", "Nothing is shared with you yet").to_string()).description(Some(crate::localized_format!("请服务器的主人把 {} 加到一个共享工作区里。", "Ask the server’s owner to add {} to a shared workspace.", email)))).into_any_element());
+        rows.push(div().w_full().child(Item::new(tr("还没有工作区和你共享", "Nothing is shared with you yet").to_string()).description(Some(ask_owner(s)))).into_any_element());
     }
     if !s.member { rows.push(div().w_full().child(Item::new(tr("和同事共享文件夹", "Share folders with your team").to_string())
         .child(div().relative().flex_none().child(Button::outline("shared-new").sized(ButtonSize::Sm).icon("plus").label(tr("新建共享工作区…", "New Shared Workspace…")).on_click(send(on, Act::Share(None)))).children(crate::devtools::anchor_probe("shared-new")))).into_any_element()); }

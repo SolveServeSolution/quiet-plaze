@@ -17,7 +17,7 @@ mod profile;
 mod spelling;
 mod sync;
 mod agent;
-mod own_server;
+pub(crate) mod own_server;
 #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
 mod mirror;
 

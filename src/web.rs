@@ -160,7 +160,8 @@ fn cloud_main() {
         crate::cloud::web::editing();
         // Nothing here yet and signed out: the guides, as a folder of this browser, so the app
         // opens on something to read and try (signed in, the account's folders are the start).
-        if !signed_in && (empty || crate::cloud::web::guides_partial()) {
+        // A server's own site opens on signing in instead (`cloud::web::signing_in`).
+        if !signed_in && !crate::platform::own_site() && (empty || crate::cloud::web::guides_partial()) {
             if let Err(e) = guides.await { log::warn!("{e}") }
             if let Err(e) = crate::cloud::web::seed_guides(crate::prefs::prefs().lang() == crate::l10n::Lang::Zh) { log::warn!("guides: {e}") }
         }
