@@ -403,6 +403,23 @@ fn a_server_of_ones_own_pairs_and_syncs_with_a_token() {
     assert!(web.home.token().is_none(), "the session goes with the copies");
 }
 
+/// On the site of a company's server (cloud-teams.md): Google's code gets a session of that server's, kept
+/// and chosen as a connected one's is; a refused one leaves the browser as it was.
+#[test]
+fn googles_code_signs_in_to_the_server_whose_site_it_is() {
+    const SITE: &str = "https://notes.corp.test";
+    let cloud: Arc<dyn Http + Send + Sync> = Arc::new(FakeCloud::new());
+    let data = temp("site-data");
+    let code = |c: &str| api::GoogleCode { code: c.into(), code_verifier: "v".into(), redirect_uri: format!("{SITE}/"), nonce: "n".into() };
+    assert!(matches!(sign_in_google(&data, cloud.clone(), SITE, &code("forged")), Err(Error::Auth(_))));
+    assert!(local::selected(&data).is_none() && Home::at(&data, SITE).token().is_none());
+    sign_in_google(&data, cloud.clone(), SITE, &code("fake:ann@corp.test")).unwrap();
+    assert_eq!(local::selected(&data).as_deref(), Some(SITE));
+    let root = temp("site-root");
+    let mut web = Worker::new(&data, &root, SITE, cloud, "Brave on macOS").unwrap();
+    assert_eq!(web.boot().unwrap().0.email, "ann@corp.test");
+}
+
 /// A first download fetched ahead (the script's requests side by side, `Worker::ahead`): each step
 /// takes what came and asks the service for none of it itself; requests of at most 32 files and
 /// about 4 MB, no more ahead than the room given; once synced, nothing to fetch ahead.

@@ -125,6 +125,9 @@ pub enum Ask {
     /// A shared workspace as one here by its name: `here`, its folders on this device (keys); `missing`, the
     /// others to bring down (library id, name).
     OpenShared { name: String, here: Vec<String>, missing: Vec<(String, String)> },
+    /// On a server's own site, its workspaces (id, name, folders) are the sidebar's; `personal`: with one of the
+    /// person's own besides; `front`: one just made there.
+    FollowSpaces { shared: Vec<(String, String, Vec<String>)>, personal: bool, front: Option<String> },
     /// A confirm over the window.
     Confirm(Confirm),
     /// 设置 › 同步 (`open`: brought in front, else as it is) on page `sub`, at its top; 云端空间 counts its
@@ -503,27 +506,16 @@ impl Cloud {
         if cx.global::<Cloud>().fake { let base = base.to_string(); Self::set(cx, |s| s.setup = Some(Setup::Address { base: base.clone(), cloudflare: false, google: false })); return }
         real!(cx, backend::reconnect(base, cx));
     }
-    /// Signs in to the company's server at `base` with Google (cloud-teams.md); the desktop's.
-    pub fn google_here(base: &str, cx: &mut App) {
-        #[cfg(not(target_family = "wasm"))]
-        real!(cx, backend::google_here(base, cx));
-        #[cfg(target_family = "wasm")]
-        let _ = (base, cx);
-    }
+    /// Signs in to the company's server at `base` with Google (cloud-teams.md): the desktop, or that server's own site.
+    pub fn google_here(base: &str, cx: &mut App) { real!(cx, backend::google_here(base, cx)); }
     /// The server's owner's: shared workspace `id` (None: a new one) made what `c` says. Err: words to show.
     pub fn share(id: Option<String>, c: fdl_core::remote::cloud::api::ChangeWorkspace, cx: &mut App) -> Task<Result<(), String>> {
-        #[cfg(not(target_family = "wasm"))]
         if !cx.global::<Cloud>().fake && !cx.global::<Cloud>().off { return backend::share(id, c, cx) }
         let _ = (id, c, cx);
         Task::ready(Ok(()))
     }
     /// 停止共享: its members lose it at once, the folders stay the owner's.
-    pub fn unshare(id: &str, cx: &mut App) {
-        #[cfg(not(target_family = "wasm"))]
-        real!(cx, backend::unshare(id, cx));
-        #[cfg(target_family = "wasm")]
-        let _ = (id, cx);
-    }
+    pub fn unshare(id: &str, cx: &mut App) { real!(cx, backend::unshare(id, cx)); }
     /// Shows connecting to or deploying a server of one's own (Settings › Sync › 自己的服务器); one connected before is gone back to.
     pub fn use_own(cx: &mut App) {
         if cx.global::<Cloud>().fake { Self::set(cx, |s| s.setup = Some(Setup::Choose)); return }

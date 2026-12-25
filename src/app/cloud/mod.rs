@@ -39,6 +39,7 @@ fn answer_in(front: crate::app::Win, all: Vec<crate::app::Win>, ask: Ask, cx: &m
             cx.notify();
         }); }
         Ask::OpenShared { name, here, missing } => { let _ = front.update(cx, |w, window, cx| w.open_shared(name, here, missing, window, cx)); }
+        Ask::FollowSpaces { shared, personal, front: go } => { let _ = front.update(cx, |w, window, cx| w.follow_spaces(shared, personal, go, window, cx)); }
         Ask::Confirm(c) => { let _ = front.update(cx, |w, _, cx| {
             use crate::app::Confirm as C;
             w.confirm = Some(match c {

@@ -11,6 +11,8 @@ services:
       QUOTA_GB: ${QUOTA_GB:-50}
       GOOGLE_DESKTOP_CLIENT_ID: ${GOOGLE_DESKTOP_CLIENT_ID:-}
       GOOGLE_DESKTOP_CLIENT_SECRET: ${GOOGLE_DESKTOP_CLIENT_SECRET:-}
+      GOOGLE_WEB_CLIENT_ID: ${GOOGLE_WEB_CLIENT_ID:-}
+      GOOGLE_WEB_CLIENT_SECRET: ${GOOGLE_WEB_CLIENT_SECRET:-}
       GOOGLE_DOMAINS: ${GOOGLE_DOMAINS:-}
       OWNER_EMAIL: ${OWNER_EMAIL:-}
       RESET_KEY: ${RESET_KEY:-}
@@ -22,7 +24,7 @@ services:
     depends_on: { quiet: { condition: service_healthy } }
     environment: { QUIET_DOMAIN: "${QUIET_DOMAIN}" }
     ports: ["80:80", "443:443", "443:443/udp"]
-    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddy:/data"]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "./site:/srv:ro", "caddy:/data"]
 volumes:
   data:
   caddy:

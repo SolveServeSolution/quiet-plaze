@@ -33,7 +33,7 @@ pub fn act(act: Act, window: &mut Window, cx: &mut App) {
     ask_window(window, Ask::Acted, cx);
     match act {
         // on a company's server, its Google and not Quiet's
-        Act::SignIn | Act::SignInAgain if let Some(base) = Cloud::status(cx).server.as_ref().filter(|s| s.info.as_ref().is_some_and(|i| i.google.is_some())).map(|s| s.base.clone()) => Cloud::google_here(&base, cx),
+        Act::SignIn | Act::SignInAgain if let Some(base) = Cloud::status(cx).server.as_ref().filter(|s| s.info.as_ref().is_some_and(|i| i.google.as_ref().is_some_and(|g| g.here()))).map(|s| s.base.clone()) => Cloud::google_here(&base, cx),
         Act::SignIn => Cloud::sign_in(cx),
         Act::SignInApple => Cloud::sign_in_apple(cx),
         Act::SignInEmail => if crate::platform::web_client() { Cloud::sign_in_with(crate::cloud::Provider::Email, cx) } else { ask_window(window, Ask::SignInEmail { link: false }, cx) },

@@ -125,9 +125,22 @@ pub fn glass() -> bool {
 
 /// The page is app.quiet.md's web client (web/cloud.html sets `QUIET_CLOUD`), not the site's demo;
 /// always false off the web.
-pub fn web_client() -> bool {
+pub fn web_client() -> bool { web_flag("QUIET_CLOUD") }
+
+/// The width a new window has: on the web the page's own, which the window only hears of after it is made.
+pub fn window_width(window: &gpui::Window) -> f32 {
     #[cfg(target_family = "wasm")]
-    return web_sys::window().and_then(|w| js_sys::Reflect::get(&w, &"QUIET_CLOUD".into()).ok()).is_some_and(|v| v.is_truthy());
+    if let Some(w) = web_sys::window().and_then(|w| w.inner_width().ok()).and_then(|v| v.as_f64()) { return w as f32 }
+    f32::from(window.viewport_size().width)
+}
+
+/// The web client on the address of a server of one's own (web/build-cloud.sh OWN=1): that server is the only
+/// one it signs in to.
+pub fn own_site() -> bool { web_flag("QUIET_OWN") }
+
+fn web_flag(_name: &str) -> bool {
+    #[cfg(target_family = "wasm")]
+    return web_sys::window().and_then(|w| js_sys::Reflect::get(&w, &_name.into()).ok()).is_some_and(|v| v.is_truthy());
     #[cfg(not(target_family = "wasm"))]
     false
 }

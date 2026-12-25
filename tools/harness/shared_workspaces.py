@@ -6,10 +6,11 @@ Google stood in for (DEV_AUTH: the code `dev:<email>` is that person at corp.tes
 
   owner    connects with the key, syncs Product and Private, and shares Product with Ann through
            New Shared Workspace…
-  member   Ann pastes the server's address, Sign in with Google, Open on This Computer: a workspace
+  member   Ann pastes the server's address, Sign in with Google, picks Team in the workspaces' menu: a workspace
            Team with Product in it comes down; Private is nowhere to be seen
   edit     what Ann adds is the owner's too
   removed  Ann taken out: her sync stops, her files stay
+  everyone Team made everyone's: Ann, not added again, is back in it
 
 Everything is in a temporary folder with a temporary HOME; QUIET_KEEP_TEST_DIRS=1 keeps the screenshots.
 """
@@ -99,13 +100,13 @@ try:
     sync = "url quietmd://open?view=sync\nwait 1200\n"
 
     run(boss, "connect", f"url @{boss[0] / 'link'}\nwait 1200\nanchor sync-own-offer-connect\nwait 3000\nshot connected\nanchor sync-button-Product\nwait 500\nanchor sync-button-Private\nwait 5000\nshot synced")
-    run(boss, "share", sync + "wait 1500\nanchor shared-new\nwait 600\ntype Team\nanchor shared-folder:Product\nwait 200\nanchor shared-email\nwait 200\ntype eve@elsewhere.test\nkey enter\nwait 300\nshot refused\n"
+    run(boss, "share", sync + "wait 1500\nanchor shared-new\nwait 600\ntype Team\nanchor shared-folder:Product\nwait 200\nshot everyone\nanchor shared-everyone\nwait 300\nanchor shared-email\nwait 200\ntype eve@elsewhere.test\nkey enter\nwait 300\nshot refused\n"
         "key cmd-a\ntype ann@corp.test\nkey enter\nwait 300\nshot dialog\nanchor shared-save\nwait 2500\nshot shared")
     print("owner ok")
 
     (ann[0] / "address").write_text(BASE)
-    run(ann, "sign-in", sync + f"click 1078 140\nwait 800\nanchor sync-own-entry\nwait 700\nshot own\nanchor sync-own-show-connect\nwait 500\nanchor sync-own-connect-field\nwait 200\ntype @{ann[0] / 'address'}\nkey enter\nwait 2500\nshot address\nanchor sync-own-google\nwait 5000\nshot member\n"
-        "anchor shared-open-Team\nwait 6000\nshot opened", google("ann@corp.test"))
+    run(ann, "sign-in", sync + f"click 1078 140\nwait 800\nanchor sync-own-entry\nwait 700\nshot own\nanchor sync-own-show-connect\nwait 500\nanchor sync-own-connect-field\nwait 200\ntype @{ann[0] / 'address'}\nkey enter\nwait 2500\nshot address\nanchor sync-own-google\nwait 5000\nshot member", google("ann@corp.test"))
+    run(ann, "open", "wait 4000\nkey cmd-shift-k\nwait 500\nshot menu\nrow Team\nwait 6000\nshot opened")
     got = sorted(p.name for p in ann[0].rglob("*.md") if p.is_file())
     assert got == ["Diary.md", "Plan.md"], got
     plan = next(ann[0].rglob("Plan.md"))
@@ -127,6 +128,11 @@ try:
     run(ann, "removed", sync + "wait 4000\nshot removed")
     assert plan.read_text() == "the plan\n" and not plan.with_name("Later.md").exists()
     print("removed ok")
+
+    run(boss, "everyone", sync + "wait 1500\nanchor shared-edit-Team\nwait 600\nanchor shared-everyone\nwait 300\nanchor shared-save\nwait 2500\nshot shared")
+    run(ann, "everyone", "wait 6000\nshot back")
+    assert plan.with_name("Later.md").read_text() == "after Ann\n"
+    print("everyone ok")
 finally:
     server.terminate()
     try: server.wait(20)

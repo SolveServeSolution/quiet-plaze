@@ -2558,14 +2558,16 @@ async function tradeCode(env, b) {
   if (typeof code !== "string" || !code) return fail("bad_request", "code");
   if (code.startsWith("dev:") || code.startsWith("test:")) return { id_token: code, nonce: void 0 };
   if (typeof code_verifier !== "string" || typeof nonce !== "string" || !nonce || typeof redirect_uri !== "string") return fail("bad_request", "code");
-  if (!/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(redirect_uri)) return fail("bad_request", "redirect_uri");
-  if (!env.GOOGLE_DESKTOP_CLIENT_ID || !env.GOOGLE_DESKTOP_CLIENT_SECRET) return fail("bad_request", "code");
+  const web = env.MODE === "selfhost" && !!env.PUBLIC_URL && redirect_uri === `${env.PUBLIC_URL.replace(/\/$/, "")}/`;
+  if (!web && !/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(redirect_uri)) return fail("bad_request", "redirect_uri");
+  const [client_id, client_secret] = web ? [env.GOOGLE_WEB_CLIENT_ID, env.GOOGLE_WEB_CLIENT_SECRET] : [env.GOOGLE_DESKTOP_CLIENT_ID, env.GOOGLE_DESKTOP_CLIENT_SECRET];
+  if (!client_id || !client_secret) return fail("bad_request", "code");
   let r;
   try {
     r = await send2("https://oauth2.googleapis.com/token", {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ code, client_id: env.GOOGLE_DESKTOP_CLIENT_ID, client_secret: env.GOOGLE_DESKTOP_CLIENT_SECRET, redirect_uri, grant_type: "authorization_code", code_verifier })
+      body: new URLSearchParams({ code, client_id, client_secret, redirect_uri, grant_type: "authorization_code", code_verifier })
     });
   } catch {
     return fail("unavailable", "Google couldn't be reached");
@@ -3237,6 +3239,10 @@ CREATE TABLE allowlist (
   {
     "name": "0010_workspaces.sql",
     "sql": "-- Shared workspaces on a self-hosted server (docs/design/cloud-teams.md): its owner's folders, and who else\n-- may open them. Every folder stays u_owner's; a member is an address at the company's Google domain.\n-- Empty on Quiet's own service, which has no route to them.\nCREATE TABLE IF NOT EXISTS workspaces (\n  id TEXT PRIMARY KEY,\n  name TEXT NOT NULL,\n  created_at INTEGER NOT NULL,\n  updated_at INTEGER NOT NULL\n);\nCREATE TABLE IF NOT EXISTS workspace_members (\n  workspace_id TEXT NOT NULL REFERENCES workspaces(id),\n  email TEXT NOT NULL,             -- lower case; there before the person first signs in\n  added_at INTEGER NOT NULL,\n  PRIMARY KEY (workspace_id, email)\n);\nCREATE INDEX IF NOT EXISTS workspace_members_email ON workspace_members(email);\nALTER TABLE libraries ADD COLUMN workspace_id TEXT;\n"
+  },
+  {
+    "name": "0011_workspace_everyone.sql",
+    "sql": "-- A shared workspace everyone who may sign in is in (docs/design/cloud-teams.md), without their address on it.\n-- Those there before stay as they were: only who was added.\nALTER TABLE workspaces ADD COLUMN everyone INTEGER NOT NULL DEFAULT 0;\n"
   }
 ];
 
@@ -4261,14 +4267,15 @@ __name(internalApi, "internalApi");
 var list = /* @__PURE__ */ __name((s) => (s ?? "").split(",").map((d) => d.trim().toLowerCase().replace(/^@/, "")).filter(Boolean), "list");
 var address = /* @__PURE__ */ __name((s) => typeof s === "string" ? s.trim().toLowerCase() : "", "address");
 function googleOf(env) {
-  const domains = list(env.GOOGLE_DOMAINS), client_id = env.GOOGLE_DESKTOP_CLIENT_ID;
-  return client_id && env.GOOGLE_DESKTOP_CLIENT_SECRET && domains.length ? { google: { client_id, domains } } : {};
+  const domains = list(env.GOOGLE_DOMAINS), client_id = env.GOOGLE_DESKTOP_CLIENT_SECRET && env.GOOGLE_DESKTOP_CLIENT_ID || "";
+  const web_client_id = env.PUBLIC_URL && env.GOOGLE_WEB_CLIENT_SECRET && env.GOOGLE_WEB_CLIENT_ID || void 0;
+  return (client_id || web_client_id) && domains.length ? { google: { client_id, web_client_id, domains } } : {};
 }
 __name(googleOf, "googleOf");
 async function signIn2(env, req) {
   const g = googleOf(env).google;
   if (!g) return fail("not_found", "this server has no Google sign-in: connect with its key (POST /v1/auth/pair)");
-  env.GOOGLE_CLIENT_IDS = g.client_id;
+  env.GOOGLE_CLIENT_IDS = [g.client_id, g.web_client_id].filter(Boolean).join(",");
   const admin = await owner(env);
   return signInTeam(env, req, (id) => {
     if (!id.hd || !g.domains.includes(id.hd.toLowerCase())) return fail("forbidden", `only Google accounts of ${g.domains.join(", ")} may sign in here`);
@@ -4276,10 +4283,11 @@ async function signIn2(env, req) {
   });
 }
 __name(signIn2, "signIn");
+var MINE = "(SELECT workspace_id FROM workspace_members WHERE email = ? UNION SELECT id FROM workspaces WHERE everyone = 1)";
 async function workspaces(env, email) {
-  const mine = email === null ? "" : " WHERE id IN (SELECT workspace_id FROM workspace_members WHERE email = ?)", arg = email === null ? [] : [email];
+  const mine = email === null ? "" : ` WHERE id IN ${MINE}`, arg = email === null ? [] : [email];
   const [ws, libs, people] = await env.DB.batch([
-    env.DB.prepare(`SELECT id, name FROM workspaces${mine} ORDER BY created_at`).bind(...arg),
+    env.DB.prepare(`SELECT id, name, everyone FROM workspaces${mine} ORDER BY created_at`).bind(...arg),
     env.DB.prepare("SELECT id, workspace_id FROM libraries WHERE workspace_id IS NOT NULL AND deleted_at IS NULL ORDER BY created_at"),
     env.DB.prepare("SELECT m.workspace_id, m.email, (SELECT u.name FROM users u WHERE lower(u.email) = m.email AND u.deleted_at IS NULL ORDER BY u.created_at DESC LIMIT 1) AS name FROM workspace_members m ORDER BY m.added_at, m.email")
   ]);
@@ -4287,6 +4295,7 @@ async function workspaces(env, email) {
     id: w.id,
     name: w.name,
     role: email === null ? "owner" : "member",
+    everyone: !!w.everyone,
     libraries: libs.results.filter((l) => l.workspace_id === w.id).map((l) => l.id),
     members: people.results.filter((m) => m.workspace_id === w.id).map((m) => ({ email: m.email, name: m.name ?? null }))
   }));
@@ -4304,6 +4313,10 @@ var nameOf = /* @__PURE__ */ __name((n) => {
 async function change(env, id, b) {
   const t = now(), todo = [env.DB.prepare("UPDATE workspaces SET updated_at = ? WHERE id = ?").bind(t, id)];
   if (b.name !== void 0) todo.push(env.DB.prepare("UPDATE workspaces SET name = ? WHERE id = ?").bind(nameOf(b.name), id));
+  if (b.everyone !== void 0) {
+    if (typeof b.everyone !== "boolean") fail("bad_request", "everyone");
+    todo.push(env.DB.prepare("UPDATE workspaces SET everyone = ? WHERE id = ?").bind(b.everyone ? 1 : 0, id));
+  }
   if (b.libraries !== void 0) {
     const ids = [...new Set(b.libraries)];
     if (!Array.isArray(b.libraries) || ids.length > 200 || !ids.every((l) => /^l_[a-z2-7]{10,40}$/.test(l))) fail("bad_request", "libraries");
@@ -4320,7 +4333,7 @@ async function change(env, id, b) {
   }
   todo.push(env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'workspace', ?, ?)").bind(OWNER, `${id} ${Object.keys(b).join(" ")}`.slice(0, 200), t));
   await env.DB.batch(todo);
-  if (b.libraries !== void 0 || b.members !== void 0) await recheck(env);
+  if (b.libraries !== void 0 || b.members !== void 0 || b.everyone !== void 0) await recheck(env);
 }
 __name(change, "change");
 async function ownerRoute(req, env, parts) {
@@ -4364,7 +4377,7 @@ async function memberRoute(req, env, who, parts, to) {
   if (m === "DELETE" && parts[1] === "sessions" && parts.length <= 3 && !new URL(req.url).search) return json(await revokeSessions(env, who.user, parts[2] ?? null, who.session));
   if (m === "GET" && path === "me") return json({ user: { id: u.id, email: u.email, name: u.name, picture: u.picture ?? null, plan: "member" }, usage: { current: 0, history: 0, quota: quota(env) }, limits: { max_file_bytes: P.max_file_bytes, max_files_per_library: P.max_files_per_library, upload_bytes_per_hour: P.upload_bytes_per_hour }, sign_ins: await signInsOf(env, who.user) });
   if (m === "GET" && path === "workspaces") return json({ workspaces: await workspaces(env, email) });
-  const shared = "user_id = ? AND deleted_at IS NULL AND workspace_id IN (SELECT workspace_id FROM workspace_members WHERE email = ?)";
+  const shared = `user_id = ? AND deleted_at IS NULL AND workspace_id IN ${MINE}`;
   if (m === "GET" && path === "libraries") {
     if (new URL(req.url).searchParams.get("deleted") === "1") return json({ libraries: [] });
     return json({ libraries: (await env.DB.prepare(`SELECT * FROM libraries WHERE ${shared} ORDER BY created_at`).bind(OWNER, email).all()).results.map(library) });

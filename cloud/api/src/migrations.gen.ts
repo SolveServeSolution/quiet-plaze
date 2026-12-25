@@ -39,5 +39,9 @@ export const MIGRATIONS: { name: string; sql: string }[] = [
   {
     "name": "0010_workspaces.sql",
     "sql": "-- Shared workspaces on a self-hosted server (docs/design/cloud-teams.md): its owner's folders, and who else\n-- may open them. Every folder stays u_owner's; a member is an address at the company's Google domain.\n-- Empty on Quiet's own service, which has no route to them.\nCREATE TABLE IF NOT EXISTS workspaces (\n  id TEXT PRIMARY KEY,\n  name TEXT NOT NULL,\n  created_at INTEGER NOT NULL,\n  updated_at INTEGER NOT NULL\n);\nCREATE TABLE IF NOT EXISTS workspace_members (\n  workspace_id TEXT NOT NULL REFERENCES workspaces(id),\n  email TEXT NOT NULL,             -- lower case; there before the person first signs in\n  added_at INTEGER NOT NULL,\n  PRIMARY KEY (workspace_id, email)\n);\nCREATE INDEX IF NOT EXISTS workspace_members_email ON workspace_members(email);\nALTER TABLE libraries ADD COLUMN workspace_id TEXT;\n"
+  },
+  {
+    "name": "0011_workspace_everyone.sql",
+    "sql": "-- A shared workspace everyone who may sign in is in (docs/design/cloud-teams.md), without their address on it.\n-- Those there before stay as they were: only who was added.\nALTER TABLE workspaces ADD COLUMN everyone INTEGER NOT NULL DEFAULT 0;\n"
   }
 ];

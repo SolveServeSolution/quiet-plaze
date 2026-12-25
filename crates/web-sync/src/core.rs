@@ -107,6 +107,13 @@ pub fn connect(data: &Path, http: Arc<dyn Http + Send + Sync>, link: &str) -> Re
     Ok(c.base)
 }
 
+/// Signs in, on its own site (`origin`), to a company's server with Google's answer (cloud-teams.md); the
+/// session is kept as [`connect`]'s is.
+pub fn sign_in_google(data: &Path, http: Arc<dyn Http + Send + Sync>, origin: &str, code: &api::GoogleCode) -> Result<()> {
+    local::sign_in_code(&Home::at(data, origin), http, code, &|| Err(Error::Other("the server didn't take Google's code".into())), "web")?;
+    local::select(data, Some(origin))
+}
+
 impl Worker {
     /// The worker for the service at `base` (the page's own origin), its state in `data`
     /// (the app data folder in memory, `fdl_core::api::util::app_dirs::local_data_dir()`), folders in `root`.

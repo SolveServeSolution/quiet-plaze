@@ -63,12 +63,12 @@ fn teams(s: &mut CloudStatus, member: bool) {
     let srv = s.server.as_mut().unwrap();
     (srv.base, srv.cloudflare) = ("https://sync.han.example".into(), false);
     let info = srv.info.as_mut().unwrap();
-    (info.version, info.google) = ("docker".into(), Some(GoogleServer { client_id: String::new(), domains: vec!["han.example".into()] }));
+    (info.version, info.google) = ("docker".into(), Some(GoogleServer { client_id: String::new(), web_client_id: None, domains: vec!["han.example".into()] }));
     let person = |n: &str| WorkspaceMember { email: format!("{}@han.example", n.to_lowercase()), name: Some(n.into()) };
     let role = if member { "member" } else { "owner" };
     let here = s.folders.iter().find_map(|f| f.library.clone()).unwrap_or_default();
-    s.workspaces = vec![Workspace { id: "w1".into(), name: "Product".into(), role: role.into(), libraries: vec![here, "lib-x".into()], members: vec![person("Mei"), person("Harvey")] },
-        Workspace { id: "w2".into(), name: "Finance".into(), role: role.into(), libraries: vec![], members: vec![person("Mei")] }];
+    s.workspaces = vec![Workspace { id: "w1".into(), name: "Product".into(), role: role.into(), everyone: true, libraries: vec![here, "lib-x".into()], members: vec![person("Mei"), person("Harvey")] },
+        Workspace { id: "w2".into(), name: "Finance".into(), role: role.into(), everyone: false, libraries: vec![], members: vec![person("Mei")] }];
     if member { s.member = true; s.usage = None; s.deleted.clear(); s.account = AccountState::SignedIn { email: "mei@han.example".into(), name: "Mei".into(), picture: None } }
 }
 

@@ -13,7 +13,7 @@ pub mod proxy { pub use crate::remote::proxy::{Source, refresh}; }
 pub mod cloud {
     pub use crate::remote::cloud::{Ahead, FakeCloud, QuietCloud, now};
     /// The service's requests and answers.
-    pub mod api { pub use crate::remote::cloud::api::{CLOSED_BETA, ClearHistory, EMAIL_CODE_EXPIRED, EMAIL_CODE_WRONG, H_APP, H_PROTOCOL, Library, LibrarySpace, SpaceType, PROTOCOL, SpaceList, SpaceSort, Usage, User, decode_batch}; }
+    pub mod api { pub use crate::remote::cloud::api::{CLOSED_BETA, ClearHistory, EMAIL_CODE_EXPIRED, EMAIL_CODE_WRONG, GoogleCode, H_APP, H_PROTOCOL, Library, LibrarySpace, SpaceType, PROTOCOL, SpaceList, SpaceSort, Usage, User, decode_batch}; }
     /// What an end-to-end encrypted folder of an older build needs to be read (its fixtures for tests).
     pub mod e2ee {
         pub mod account {

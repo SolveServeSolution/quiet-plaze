@@ -28,7 +28,7 @@ Dokploy's proxy already has ports 80 and 443 and gets the certificate, so it use
 
 1. In a project: Create Service › Compose, type **Docker Compose** (not Stack: it can't build).
 2. **General**: this repository and branch, compose path `./cloud/selfhost/docker/dokploy.yaml`.
-3. **Environment**: `QUIET_DOMAIN` (without `https://`) and `QUIET_KEY` (from `openssl rand -hex 32`); for a company, the four Google lines [below](#google-sign-in) too.
+3. **Environment**: `QUIET_DOMAIN` (without `https://`) and `QUIET_KEY` (from `openssl rand -hex 32`); for a company, the Google lines [below](#google-sign-in) too.
 4. **Domains**: the same domain, service `quiet-web`, port `80`, HTTPS on with Let's Encrypt. Its DNS must point at the Dokploy server. Never give `quiet-sync` a domain.
 5. **Deploy**. Then connect the first computer as in Set up above.
 
@@ -38,9 +38,24 @@ Dokploy's proxy already has ports 80 and 443 and gets the certificate, so it use
 - **A lost key:** set a new `QUIET_KEY` and `RESET_KEY=1` under Environment, deploy, then remove `RESET_KEY` and deploy again.
 - Deleting the service with "delete volumes" ticked deletes all synced data on the server.
 
+## On the web
+
+The server's address is also Quiet in the browser: open `https://<QUIET_DOMAIN>`. It is this repository's web client, signed in to this server and no other, with data tables (boards and timelines too). It is not app.quiet.md, which runs Quiet's own code and stores nothing here.
+
+- **The owner:** in Settings › Sync, paste `QUIET_KEY` and Connect.
+- **Members:** Sign in with Google, once the web client [below](#google-sign-in) is set up. The workspaces they are in are in the menu at the top of the sidebar, their folders below it; those shared later appear by themselves. Only the owner makes top-level folders: one made with a shared workspace in front belongs to it.
+- The server's own page is at `/server`.
+- Not on the web: workspaces of your own, apart from the server's shared ones, folders on the computer, global shortcuts and printing.
+
+The files are in `cloud/selfhost/docker/site/`, built ahead so the server needn't compile anything. After changing the app, build them again (needs what [web/README.md](../../web/README.md) lists, and `brew install llvm`), then commit and deploy:
+
+```sh
+OWN=1 web/build-cloud.sh cloud/selfhost/docker/site
+```
+
 ## Google sign-in
 
-With this, anyone with a Google account at your company's domain can sign in to the server. They see only the workspaces you share with them. It needs Google Workspace: a plain Google account made with a company address is refused.
+With this, anyone with a Google account at your company's domain can sign in to the server. They see only the workspaces that are everyone's and those you add them to. It needs Google Workspace: a plain Google account made with a company address is refused.
 
 1. In [Google Cloud Console](https://console.cloud.google.com/), signed in with your company account, make a project. Under **Google Auth Platform**, set the audience to **Internal**.
 2. Under **Clients**, create an OAuth client of type **Desktop app**. No redirect address is needed.
@@ -53,15 +68,23 @@ With this, anyone with a Google account at your company's domain can sign in to 
    OWNER_EMAIL=you@example.com
    ```
 
-4. `docker compose up -d`
+4. For the web, create a second client of type **Web application**, with the authorized redirect URI `https://<QUIET_DOMAIN>/` (the `/` at the end matters), and add:
+
+   ```sh
+   GOOGLE_WEB_CLIENT_ID=….apps.googleusercontent.com
+   GOOGLE_WEB_CLIENT_SECRET=…
+   ```
+
+   Either client works without the other: the first is for the desktop app, the second for the web.
+5. `docker compose up -d`
 
 The machine must be able to reach Google.
 
-**Sharing.** On the owner's computer: Settings › Sync › Shared Workspaces › New Shared Workspace… Name it, tick folders that already sync, add people by their address. Members can edit everything in it; only the owner changes its folders and people.
+**Sharing.** The owner, on the web: the menu at the top of the sidebar › New Workspace…; on a computer: Settings › Sync › Shared Workspaces › New Shared Workspace… Name it and tick folders that already sync. **Everyone at** your domain is on to begin with: whoever signs in is in the workspace. Turn it off to add people by their address instead. Members can edit everything in it; only the owner changes its folders and people.
 
-**Joining.** On a member's computer: Settings › Sync, turn on Cloud Sync, choose their own server, paste `https://<QUIET_DOMAIN>`, then Sign in with Google and Open on This Computer. This is in the desktop app only.
+**Joining.** On the web: open `https://<QUIET_DOMAIN>` and Sign in with Google. On a member's computer: Settings › Sync, turn on Cloud Sync, choose their own server, paste `https://<QUIET_DOMAIN>`, then Sign in with Google and Open on This Computer. Not on a phone yet.
 
-**Leaving.** Take the person out of the workspace: their sync stops at once. What they already have on their computer stays there. Suspending their Google account alone is not enough: a sign-in lasts up to 30 days.
+**Leaving.** Take the person out of the workspace: their sync stops at once. A workspace that is everyone's has nobody to take out: suspend their Google account, and turn **Everyone** off (adding the others by address) if it can't wait for their sign-in to run out. What they already have on their computer stays there. Suspending their Google account alone is not enough: a sign-in lasts up to 30 days.
 
 ## Back up
 

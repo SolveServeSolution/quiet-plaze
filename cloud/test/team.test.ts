@@ -4,6 +4,7 @@
 import { SELF } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
+import api from "../api/src/index";
 import { standInGoogle } from "../api/src/auth";
 import { P, type Libraries, type Library, type Me, type SignedIn, type Status, type Workspace, type Workspaces } from "../shared/api";
 import { BASE, E, DAY, call, commit, enc, inDO, libraryStub, move, newLibrary, put } from "./helpers";
@@ -58,6 +59,26 @@ describe("signing in with Google", () => {
     } finally { standInGoogle(null, null); }
   });
 
+  it("trades a code from its own site with the web client, and from no other address", async () => {
+    const pair = await generateKeyPair("RS256", { extractable: true }), WEB = "web.apps.googleusercontent.com";
+    const sent: URLSearchParams[] = [];
+    standInGoogle(createLocalJWKSet({ keys: [{ ...(await exportJWK(pair.publicKey)), kid: "k", alg: "RS256" }] }), async (_, init) => {
+      sent.push(new URLSearchParams(String(init?.body)));
+      const id_token = await new SignJWT({ sub: "web-1", email: "wes@corp.test", hd: "corp.test", email_verified: true, nonce: "n" }).setProtectedHeader({ alg: "RS256", kid: "k" }).setIssuer("https://accounts.google.com").setAudience(WEB).setIssuedAt().setExpirationTime("5m").sign(pair.privateKey);
+      return Response.json({ id_token });
+    });
+    const env = { ...E, PUBLIC_URL: "https://notes.corp.test", GOOGLE_WEB_CLIENT_ID: WEB, GOOGLE_WEB_CLIENT_SECRET: "web-secret" };
+    const from = (redirect_uri: string, over = {}) => api.fetch(new Request("https://notes.corp.test/v1/auth/google", { method: "POST", headers: { "Quiet-Protocol": String(P.protocol), "Content-Type": "application/json", Origin: "https://notes.corp.test" },
+      body: JSON.stringify({ code: "real", code_verifier: "v", redirect_uri, nonce: "n", device_id: "web", device_name: "Brave", platform: "web" }) }), { ...env, ...over } as any, { waitUntil() {}, passThroughOnException() {}, props: {} } as any);
+    try {
+      expect((await from("https://notes.corp.test/")).status).toBe(200);
+      expect(Object.fromEntries(sent[0])).toMatchObject({ client_id: WEB, client_secret: "web-secret", redirect_uri: "https://notes.corp.test/" });
+      for (const other of ["https://evil.test/", "https://notes.corp.test/x", "https://notes.corp.test.evil.test/"]) expect((await from(other)).status).toBe(400);
+      expect((await from("https://notes.corp.test/", { GOOGLE_WEB_CLIENT_SECRET: undefined })).status).toBe(400);
+      expect(sent.length).toBe(1);
+    } finally { standInGoogle(null, null); }
+  });
+
   it("asks a member to sign in again after 30 days", async () => {
     const t = await person("old@corp.test");
     await E.DB.prepare("UPDATE sessions SET created_at = created_at - ? WHERE user_id = (SELECT id FROM users WHERE email = 'old@corp.test')").bind(31 * DAY).run();
@@ -90,6 +111,32 @@ describe("a shared workspace", () => {
     expect((await body<Workspaces>(call(cal, "GET", "/v1/workspaces"))).workspaces).toEqual([]);
     expect(await status(call(cal, "GET", `/v1/objects/${first}`))).toBe(403);
     expect(await status(call(cal, "POST", "/v1/objects/missing", { shas: [first] }))).toBe(403);
+  });
+
+  it("for everyone is in front of whoever signs in, nobody added, until it no longer is", async () => {
+    const [lib, secret] = [await newLibrary(boss, "Handbook"), await newLibrary(boss, "Payroll")];
+    const w = await shared("Company", [lib], []);
+    const gus = await person("gus@corp.test");
+    const sees = async () => (await body<Libraries>(call(gus, "GET", "/v1/libraries"))).libraries.map((l) => l.id);
+    expect(w.everyone).toBe(false);
+    expect(await sees()).toEqual([]);
+    expect(await status(call(boss, "PATCH", `/v1/workspaces/${w.id}`, { everyone: "yes" }))).toBe(400);
+    expect(await status(call(gus, "PATCH", `/v1/workspaces/${w.id}`, { everyone: true }))).toBe(403);
+    expect(await body(call(boss, "PATCH", `/v1/workspaces/${w.id}`, { everyone: true }))).toMatchObject({ everyone: true, members: [] });
+    // Already signed in, or only from now on; writing too, and nothing beside it.
+    const hal = await person("hal@corp.test");
+    for (const who of [gus, hal]) {
+      expect((await body<Libraries>(call(who, "GET", "/v1/libraries"))).libraries.map((l) => l.id)).toEqual([lib]);
+      expect((await body<Workspaces>(call(who, "GET", "/v1/workspaces"))).workspaces).toMatchObject([{ id: w.id, role: "member", everyone: true }]);
+      expect(await status(call(who, "GET", `/v1/libraries/${secret}`))).toBe(404);
+    }
+    const first = await commit(hal, { "a.md": "one\n" }, null);
+    expect((await move(hal, lib, null, first)).seq).toBe(1);
+    // Other changes leave it as it is.
+    expect(await body(call(boss, "PATCH", `/v1/workspaces/${w.id}`, { name: "All of us" }))).toMatchObject({ everyone: true });
+    expect(await status(call(boss, "PATCH", `/v1/workspaces/${w.id}`, { everyone: false }))).toBe(200);
+    expect(await sees()).toEqual([]);
+    expect(await status(call(hal, "GET", `/v1/libraries/${lib}/head`))).toBe(404);
   });
 
   it("leaves everything else to the owner", async () => {

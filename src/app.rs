@@ -894,7 +894,7 @@ impl Workspace {
             search,
             search_dlg,
             // A phone starts on its page; the sidebar is a drawer it opens.
-            sidebar_open: sidebar_open && !theme::compact(f32::from(window.viewport_size().width)),
+            sidebar_open: sidebar_open && !theme::compact(crate::platform::window_width(window)),
             slide: None,
             sidebar_width,
             notes: session::three_pane::Notes::new(settings.notes_width, cx),

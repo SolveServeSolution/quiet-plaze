@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quiet</title>
+<!-- The web client (docs/design/cloud-sync.md §12), served at app.quiet.md/ under a policy
+     with no inline script: everything starts in boot.js. web/build-cloud.sh rewrites each
+     ./name to the file's name by content (/a/name.<hash>.ext). -->
+<link rel="icon" href="https://quiet.md/icon.png">
+<link rel="stylesheet" href="/a/cloud.11aa7fab9066.css">
+<!-- Not the editor: of its two builds boot.js asks for the one this browser takes (WebGPU or not). -->
+<link rel="modulepreload" href="/a/boot.643ceb243f85.js">
+<link rel="preload" as="fetch" crossorigin href="/z/Inter-Regular.40d692fce188.ttf">
+<link rel="preload" as="fetch" crossorigin href="/z/Inter-Medium.97ad806f526e.ttf">
+<link rel="preload" as="fetch" crossorigin href="/z/Inter-SemiBold.78a843fade9d.ttf">
+<link rel="preload" as="fetch" crossorigin href="/z/Inter-Bold.288316099b1e.ttf">
+<link rel="preload" as="fetch" crossorigin href="/z/JetBrainsMono-Regular.a0bf60ef0f83.ttf">
+</head>
+<body>
+<div id="status"></div>
+<script type="module" src="/a/boot.643ceb243f85.js"></script>
+</body>
+</html>

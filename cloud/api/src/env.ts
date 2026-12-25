@@ -20,6 +20,9 @@ export interface Env {
   /** The desktop client (`Quiet desktop`) and its secret (a wrangler secret), for trading the code the desktop app sends (auth.ts `tradeCode`). Unset: the app trades it itself. */
   GOOGLE_DESKTOP_CLIENT_ID?: string;
   GOOGLE_DESKTOP_CLIENT_SECRET?: string;
+  /** Self-hosted, with the web client on the server's own address: a "Web application" OAuth client whose redirect address is `PUBLIC_URL/`. */
+  GOOGLE_WEB_CLIENT_ID?: string;
+  GOOGLE_WEB_CLIENT_SECRET?: string;
   /** Sign in with Apple's client ids accepted as `aud`, comma-separated: the app's bundle id, later a Services ID. Unset: `/v1/auth/apple` is unavailable. */
   APPLE_CLIENT_IDS?: string;
   /** Secrets for trading Apple's authorization code and revoking on deletion (apple.ts): the .p8 key's PEM, its key id, the team id. Without them signing in works and both are skipped. */

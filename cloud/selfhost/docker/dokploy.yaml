@@ -11,6 +11,8 @@ services:
       QUOTA_GB: ${QUOTA_GB:-50}
       GOOGLE_DESKTOP_CLIENT_ID: ${GOOGLE_DESKTOP_CLIENT_ID:-}
       GOOGLE_DESKTOP_CLIENT_SECRET: ${GOOGLE_DESKTOP_CLIENT_SECRET:-}
+      GOOGLE_WEB_CLIENT_ID: ${GOOGLE_WEB_CLIENT_ID:-}
+      GOOGLE_WEB_CLIENT_SECRET: ${GOOGLE_WEB_CLIENT_SECRET:-}
       GOOGLE_DOMAINS: ${GOOGLE_DOMAINS:-}
       OWNER_EMAIL: ${OWNER_EMAIL:-}
       RESET_KEY: ${RESET_KEY:-}
@@ -19,10 +21,11 @@ services:
   quiet-web:
     build:
       context: .
-      # Dokploy clears the checkout on each deploy, so the file is copied in, not mounted.
+      # Dokploy clears the checkout on each deploy, so the files are copied in, not mounted.
       dockerfile_inline: |
         FROM caddy:2
         COPY Caddyfile /etc/caddy/Caddyfile
+        COPY site /srv
     restart: unless-stopped
     depends_on: { quiet-sync: { condition: service_healthy } }
     environment:

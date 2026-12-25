@@ -33,6 +33,8 @@ web/build-cloud.sh                      # into cloud/web/public/ (gitignored), t
 FAST=1 web/build-cloud.sh <directory>   # debugging (brotli level 5, no wasm-opt)
 ```
 
+`OWN=1 web/build-cloud.sh cloud/selfhost/docker/site` builds the same client for a server of one's own, served by the Caddy beside it (docs/selfhost/docker.md, "On the web"): `window.QUIET_OWN` makes that server the only one it signs in to (`platform::own_site`), and SQLite is compiled in (`fdl_core/web-sqlite`) for data tables, which needs a clang that knows wasm32.
+
 How it opens fast (`web/hash-cloud.py` lays the files out):
 
 - Every file but the page goes in `a/` under a name by its content (`boot.<hash>.js`). The edge serves those itself, kept a year (`public/_headers`; `run_worker_first` in cloud/web/wrangler.jsonc leaves `/a/*` and `/sw.js` out). Only the page, from the Worker for a signed-in browser, is asked for again (`no-store`).

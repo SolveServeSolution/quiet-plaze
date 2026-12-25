@@ -97,7 +97,7 @@ impl Workspace {
     /// The dialog's 新建: a folder in the cloud, or of this browser when signed out (the web only).
     pub(crate) fn make_top_folder(&mut self, name: &str) {
         #[cfg(target_family = "wasm")]
-        crate::cloud::web::new_folder(name);
+        crate::cloud::web::new_folder(name, self.store.space());
         #[cfg(not(target_family = "wasm"))]
         let _ = name;
     }
@@ -376,7 +376,7 @@ impl Workspace {
             copy: if missing { vec![] } else { crate::copy_path::items(&m.id, false, self.closes_row_menu(cx)) },
             lock: crate::lock_ui::lock_row("rr-lock", &m.id, &self.store, self.window),
             cloud,
-            spaces: self.store.keeps_spaces(), elsewhere: self.store.held_elsewhere(key),
+            spaces: self.store.keeps_spaces() && !cfg!(target_family = "wasm"), elsewhere: self.store.held_elsewhere(key),
             rule: !missing && cx.try_global::<crate::cloud::Cloud>().is_some(),
             held: crate::cloud::sync_first() && cx.try_global::<crate::cloud::Cloud>().is_some_and(|_| crate::cloud::Cloud::folder(key, cx).is_some()),
             pos: m.pos, corner: m.corner,
@@ -496,7 +496,12 @@ impl Workspace {
             let n = rows.iter().filter(|r| r.holds).count();
             for r in &mut rows { r.only = r.holds && n == 1; }
         }
-        Some(crate::spaces::menu(m, &rows, &self.spaces_to(cx)))
+        // On a server's own site they are the server's, its owner's to make and change; on a computer its shared
+        // ones not opened here yet are listed too (by name, as `open_shared` finds them).
+        let (status, web) = (crate::cloud::Cloud::status(cx), cfg!(target_family = "wasm"));
+        let shared: Vec<_> = if web || m.folder.is_some() { vec![] } else { status.workspaces.iter().filter(|w| !rows.iter().any(|r| r.name == w.name)).map(|w| (w.id.clone(), w.name.clone())).collect() };
+        let may = if web { (!status.member, !status.member && !self.store.session().name.is_empty()) } else { (true, true) };
+        Some(crate::spaces::menu(m, &rows, &shared, may, &self.spaces_to(cx)))
     }
 
     /// 切换工作区: the menu under the sidebar's row, or by the window's corner with the sidebar shut.
@@ -525,6 +530,13 @@ impl Workspace {
             SpaceAct::Close => self.space_menu = None,
             SpaceAct::Go(id) => { self.space_menu = None; self.switch_space(&id, window, cx) }
             SpaceAct::Window(id) => { self.space_menu = None; self.show_space_window(id, window, cx) }
+            SpaceAct::Shared(id) => { self.space_menu = None; crate::cloud::ui::act::act(crate::cloud::ui::Act::OpenShared(id), window, cx) }
+            // a server's own site: that server's (`cloud::ui::shared`)
+            SpaceAct::New(_) | SpaceAct::Edit if cfg!(target_family = "wasm") => {
+                self.space_menu = None;
+                let id = matches!(a, SpaceAct::Edit).then(|| self.store.space());
+                cx.defer(move |cx| { crate::cloud::ask(crate::cloud::Ask::Share(id), cx); });
+            }
             SpaceAct::New(folder) => self.edit_space(None, folder, window, cx),
             SpaceAct::Edit => { let at = self.space_row(); self.edit_space(Some(at), None, window, cx) }
             // out of the one shown here: what is open from it is saved and closed first
@@ -575,6 +587,21 @@ impl Workspace {
             self.switch_space(&id, window, cx);
         }
         for (lib, name) in missing { let into = crate::cloud::default_place(&name, cx); crate::cloud::Cloud::download(&lib, into, cx) }
+    }
+
+    /// On a server's own site: the workspaces as the server has them now (`Spaces::follow`), then `front` in
+    /// front (one just made). What is open from a folder that goes to another workspace is saved first.
+    pub(crate) fn follow_spaces(&mut self, shared: Vec<(String, String, Vec<String>)>, personal: bool, front: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.store.open_keys();
+        if !self.store.with_spaces(|s| s.follows(&shared, personal, &open)) {
+            let again = (shared.clone(), front.clone());
+            if !self.save_before(cx, move |w, window, cx| w.follow_spaces(again.0, personal, again.1, window, cx)) { return }
+            let here = self.store.space();
+            let r = self.store.change_spaces(|s| { s.follow(&shared, personal, &open); (s.active().to_string(), s.get(&here).is_none()) });
+            let Some((active, gone)) = self.spaces_said(r, cx) else { return };
+            if gone { self.leave_space(window, cx); self.show_space(Some(&active), window, cx) } else { self.tops_changed(cx) }
+        }
+        if let Some(id) = front { self.switch_space(&id, window, cx) }
     }
 
     /// What the dialog asks.

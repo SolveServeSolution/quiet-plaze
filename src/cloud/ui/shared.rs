@@ -3,7 +3,7 @@
 //! picks its folders and people.
 
 use super::*;
-use crate::design::{Button, ButtonSize, Checkbox, Dialog, Field, Input, Item, Label, Pointer as _, color, focus};
+use crate::design::{Button, ButtonSize, Checkbox, Dialog, Field, Input, Item, Label, Switch, Pointer as _, color, focus};
 use crate::design::tooltip::TipExt as _;
 use crate::input::TextFieldEvent;
 use crate::shell::Ask;
@@ -19,17 +19,20 @@ fn known(s: &CloudStatus) -> Vec<(String, String)> {
 /// Those of `w`'s folders not on this device yet.
 pub fn missing(s: &CloudStatus, w: &Workspace) -> Vec<(String, String)> { s.elsewhere.iter().filter(|l| w.libraries.contains(&l.id)).map(|l| (l.id.clone(), l.name.clone())).collect() }
 
+/// Who a workspace that is everyone's is for.
+fn everyone(domains: &[String]) -> String { crate::localized_format!("{} 的所有人", "Everyone at {}", domains.join(", ")) }
+
 /// The group; None where there is nothing to share with (no Google sign-in on the server).
 pub fn group_of(s: &CloudStatus, on: &OnAct) -> Option<Div> {
     let google = s.server.as_ref()?.info.as_ref().is_some_and(|i| i.google.is_some());
     if !s.member && !google && s.workspaces.is_empty() { return None }
     let mut rows: Vec<AnyElement> = s.workspaces.iter().map(|w| {
-        let desc = format!("{} · {}", crate::localized_count!(w.libraries.len(), "{} 个文件夹", "{} folder", "{} folders", w.libraries.len()), crate::localized_count!(w.members.len(), "{} 名成员", "{} member", "{} members", w.members.len()));
+        let desc = format!("{} · {}", crate::localized_count!(w.libraries.len(), "{} 个文件夹", "{} folder", "{} folders", w.libraries.len()), if w.everyone { everyone(s.server.as_ref().and_then(|s| s.info.as_ref()?.google.as_ref()).map_or(&[], |g| &g.domains)) } else { crate::localized_count!(w.members.len(), "{} 名成员", "{} member", "{} members", w.members.len()) });
         let button = |id: &str, label: &'static str, act: Act| div().relative().flex_none().child(Button::outline(SharedString::from(format!("{id}-{}", w.id))).sized(ButtonSize::Sm).label(label).on_click(send(on, act)))
             .children(crate::devtools::anchor_probe(format!("{id}-{}", w.name)));
         div().w_full().child(Item::new(w.name.clone()).description(Some(desc))
             .when(!s.member, |i| i.child(button("shared-edit", tr("管理", "Manage"), Act::Share(Some(w.id.clone())))))
-            .when(s.member && !missing(s, w).is_empty(), |i| i.child(button("shared-open", tr("在这台电脑上打开", "Open on This Computer"), Act::OpenShared(w.id.clone()))))).into_any_element()
+            .when(s.member && !missing(s, w).is_empty(), |i| i.child(button("shared-open", if crate::platform::web_client() { tr("在这个浏览器中打开", "Open in this browser") } else { tr("在这台电脑上打开", "Open on This Computer") }, Act::OpenShared(w.id.clone()))))).into_any_element()
     }).collect();
     if s.member && rows.is_empty() {
         let email = match &s.account { AccountState::SignedIn { email, .. } => email.as_str(), _ => "" };
@@ -55,6 +58,8 @@ pub struct Edit {
     email: Entity<Input>,
     /// (library id, name, in it)
     folders: Vec<(String, String, bool)>,
+    /// Whoever signs in with a company account is in it (a new one's start), rather than `members` alone.
+    everyone: bool,
     members: Vec<WorkspaceMember>,
     domains: Vec<String>,
     busy: bool,
@@ -81,7 +86,7 @@ impl Edit {
         }).detach();
         let h = name.focus_handle(cx);
         window.focus(&h, cx);
-        Edit { id, name, email, folders, members: w.members, domains, busy: false, error: None }
+        Edit { everyone: id.is_none() || w.everyone, id, name, email, folders, members: w.members, domains, busy: false, error: None }
     }
 
     /// What the address box holds goes in the list; false (said under it) when one can't sign in here.
@@ -103,7 +108,7 @@ impl Edit {
         if self.busy || name.is_empty() || !self.add(cx) { return }
         self.busy = true;
         self.error = None;
-        let c = ChangeWorkspace { name, libraries: self.folders.iter().filter(|f| f.2).map(|f| f.0.clone()).collect(), members: self.members.iter().map(|m| m.email.clone()).collect() };
+        let c = ChangeWorkspace { name, everyone: self.everyone, libraries: self.folders.iter().filter(|f| f.2).map(|f| f.0.clone()).collect(), members: self.members.iter().map(|m| m.email.clone()).collect() };
         let task = Cloud::share(self.id.clone(), c, cx);
         cx.spawn_in(window, async move |this, cx| {
             let r = task.await;
@@ -127,6 +132,12 @@ impl Render for Edit {
                 .space_only().kind(focus::Kind::Check { on: *on, partial: false })
                 .on_click(cx.listener(move |e, _, _, cx| { if let Some(f) = e.folders.get_mut(i) { f.2 = !f.2 } cx.notify() })))).child(bar("shared-folders")))
         });
+        let all = div().w_full().flex().items_center().gap(px(12.))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(Label::new(everyone(&self.domains)))
+                .child(div().text_size(px(13.)).line_height(px(18.)).text_color(color::muted_foreground()).child(crate::ui::ui_para(SharedString::from(tr("用公司的 Google 账号登录，就自动进入这个工作区。", "They’re in this workspace as soon as they sign in with their company Google account."))))))
+            .child(div().relative().flex_none().child(focus::focusable(div().id("shared-everyone").cursor_control().child(Switch::new("shared-everyone-switch", self.everyone)), crate::design::geo().menu_row_r)
+                .space_only().kind(focus::Kind::Check { on: self.everyone, partial: false })
+                .on_click(cx.listener(|e, _, _, cx| { e.everyone = !e.everyone; cx.notify() }))).children(crate::devtools::anchor_probe("shared-everyone")));
         let people = section(tr("成员", "Members"))
             .child(div().w_full().flex().items_center().gap(px(8.))
                 .child(div().relative().flex_1().min_w_0().child(Field::new("shared-email").focused(self.email.read(cx).is_focused(window)).invalid(self.error.is_some()).child(div().flex_1().min_w_0().child(self.email.clone()))).children(crate::devtools::anchor_probe("shared-email")))
@@ -145,7 +156,7 @@ impl Render for Edit {
             .title(if new { tr("新建共享工作区", "New Shared Workspace") } else { tr("管理共享工作区", "Manage Shared Workspace") })
             .description(tr("成员用公司的 Google 账号登录这台服务器，就能打开和编辑这些文件夹。", "Members sign in to this server with their company Google account, and can open and edit these folders."))
             .child(Field::new("shared-name").focused(self.name.read(cx).is_focused(window)).child(div().flex_1().min_w_0().child(self.name.clone())))
-            .child(folders).child(people)
+            .child(folders).child(all).when(!self.everyone, |d| d.child(people))
             .footer(div().w_full().flex().items_center().gap(px(8.)).children(stop).child(div().flex_1())
                 .children(self.busy.then(|| crate::design::Spinner::new(16.).id("shared-busy")))
                 .child(Button::outline("shared-cancel").label(tr("取消", "Cancel")).on_click(cx.listener(|_, _, _, cx| cx.emit(Ask::Close))))

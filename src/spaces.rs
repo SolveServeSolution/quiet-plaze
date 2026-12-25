@@ -42,6 +42,9 @@ pub(crate) fn name(s: &fdl_core::spaces::Space) -> String { if s.name.is_empty()
 /// The menu open: the switcher's, or `folder`'s workspaces; it hangs at `pos` by `corner`.
 pub(crate) struct Menu { pub(crate) folder: Option<String>, pub(crate) pos: Point<Pixels>, pub(crate) corner: Anchor }
 
+/// A workspace shared on the server that isn't one here yet: its id there, and its name.
+pub(crate) type Shared = (String, String);
+
 /// What the row and the menus ask.
 #[derive(Clone)]
 pub(crate) enum Act {
@@ -50,6 +53,8 @@ pub(crate) enum Act {
     Close,
     Go(String),
     Window(String),
+    /// One shared on the server, opened here (`Shared`).
+    Shared(String),
     /// A new one, with this folder picked.
     New(Option<String>),
     /// 编辑 the one shown.
@@ -88,8 +93,9 @@ pub(crate) fn switcher(at: &Row, open: bool, slots: &Slots, to: &OnAct) -> Div {
             .on_mouse_down(MouseButton::Left, move |_, window, cx| { cx.stop_propagation(); press(Act::Toggle, window, cx) }))
 }
 
-/// `m` drawn over the window, `rows` the workspaces.
-pub(crate) fn menu(m: &Menu, rows: &[Row], to: &OnAct) -> AnyElement {
+/// `m` drawn over the window, `rows` the workspaces, `shared` those of the server not here yet; `new`, `edit`:
+/// whether this person may make one, and change the one shown (a server's own site: its owner).
+pub(crate) fn menu(m: &Menu, rows: &[Row], shared: &[Shared], (new, edit): (bool, bool), to: &OnAct) -> AnyElement {
     let (out, keys) = (to.clone(), to.clone());
     let menu = Popover::new("space-menu").menu().w(px(crate::design::menu_w::SM))
         .on_mouse_down_out(move |_, window, cx| out(Act::Close, window, cx))
@@ -101,15 +107,18 @@ pub(crate) fn menu(m: &Menu, rows: &[Row], to: &OnAct) -> AnyElement {
             // the last one holding a folder keeps it: out of that one is out of the sidebar (从侧栏移除)
             Some(f) => item.checked(r.holds).disabled(r.only).on_click(ask(to, Act::Hold { space: r.id.clone(), folder: f.clone() })),
             None if r.here => item.checked(true).on_click(ask(to, Act::Close)),
+            None if cfg!(target_family = "wasm") => item.on_click(ask(to, Act::Go(r.id.clone()))),
             None => {
                 let (go, id) = (to.clone(), r.id.clone());
                 item.child(Button::ghost(("space-window", i)).sized(ButtonSize::Xs).icon("copy").relative().children(crate::devtools::anchor_probe(format!("space-window:{}", r.name))).tip(crate::l10n::text("在新窗口中打开"), None).on_click(ask(to, Act::Window(r.id.clone()))))
                     .on_click(move |ev, window, cx| go(if crate::shortcuts::secondary(&ev.modifiers()) { Act::Window(id.clone()) } else { Act::Go(id.clone()) }, window, cx))
             }
         }
-    })).child(MenuSeparator::new())
-        .child(MenuItem::new("space-new").icon("plus").label(tr("新建工作区…", "New Workspace…")).on_click(ask(to, Act::New(m.folder.clone()))))
-        .when(m.folder.is_none(), |d| d.child(MenuItem::new("space-edit").icon("pen-line").label(crate::localized_format!("编辑「{}」…", "Edit “{}”…", here)).on_click(ask(to, Act::Edit))));
+    })).children(shared.iter().enumerate().map(|(i, (id, name))| MenuItem::new(("space-shared", i)).leading(badge(name, rows.len() + i)).label(name.clone())
+            .description(tr("和你共享的工作区，点一下就在这台电脑上打开", "Shared with you. Click to open it on this computer.")).on_click(ask(to, Act::Shared(id.clone())))))
+        .when(new || edit, |d| d.child(MenuSeparator::new()))
+        .when(new, |d| d.child(MenuItem::new("space-new").icon("plus").label(tr("新建工作区…", "New Workspace…")).on_click(ask(to, Act::New(m.folder.clone())))))
+        .when(edit && m.folder.is_none(), |d| d.child(MenuItem::new("space-edit").icon("pen-line").label(crate::localized_format!("编辑「{}」…", "Edit “{}”…", here)).on_click(ask(to, Act::Edit))));
     deferred(anchored().anchor(m.corner).position(m.pos).snap_to_window_with_margin(crate::design::menu::margin()).child(menu.fit(crate::design::room(m.pos, m.corner)))).with_priority(crate::design::layer::MENU).into_any_element()
 }
 

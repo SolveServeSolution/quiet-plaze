@@ -25,7 +25,8 @@ pub fn not_a_link() -> &'static str {
 
 /// What the connection link is and where it comes from, said wherever one is asked for.
 pub(crate) fn what_link_is() -> &'static str {
-    if crate::platform::web_client() { tr("粘贴服务器的连接链接，它长这样：https://….workers.dev/pair#qk_…。在已经连上的设备上点「设置 › 同步 › 添加设备」就能拿到一条；部署完成时 Quiet 也显示过它。只有服务器地址也可以，粘贴进来会告诉你下一步。这个浏览器会直接和你的服务器同步，不经过 quiet.md；部署服务器要在 Quiet 应用里或者用命令行。", "Paste the server’s connection link, which looks like https://….workers.dev/pair#qk_…. Choose Settings › Sync › Add Device on a device that’s connected to get one; Quiet also showed it when the server was deployed. The server’s address alone works too: paste it and you’re told what’s next. This browser then syncs straight with your server, not through quiet.md; deploy a server from the Quiet app or the command line.") }
+    if crate::platform::own_site() { tr("服务器的主人：粘贴服务器的钥匙（QUIET_KEY），或者在已经连上的设备上点「添加设备」得到的链接。", "The server’s owner: paste the server’s key (QUIET_KEY), or a link from Add Device on a device that’s connected.") }
+    else if crate::platform::web_client() { tr("粘贴服务器的连接链接，它长这样：https://….workers.dev/pair#qk_…。在已经连上的设备上点「设置 › 同步 › 添加设备」就能拿到一条；部署完成时 Quiet 也显示过它。只有服务器地址也可以，粘贴进来会告诉你下一步。这个浏览器会直接和你的服务器同步，不经过 quiet.md；部署服务器要在 Quiet 应用里或者用命令行。", "Paste the server’s connection link, which looks like https://….workers.dev/pair#qk_…. Choose Settings › Sync › Add Device on a device that’s connected to get one; Quiet also showed it when the server was deployed. The server’s address alone works too: paste it and you’re told what’s next. This browser then syncs straight with your server, not through quiet.md; deploy a server from the Quiet app or the command line.") }
     else if phone_like() { tr("在已经连上的电脑上打开「设置 › 同步」，点「添加设备」，用相机扫它显示的二维码。也可以把连接链接（https://…/pair#…）粘贴到这里；只有服务器地址也可以，粘贴进来会告诉你下一步。", "On a computer that’s connected, open Settings › Sync, choose Add Device and scan its QR code with the Camera. Or paste the connection link (https://…/pair#…) here; the server’s address alone works too, and you’re told what’s next.") }
     else { tr("粘贴服务器的连接链接，它长这样：https://….workers.dev/pair#qk_…。部署完成时 Quiet 显示过它；在已经连上的设备上点「设置 › 同步 › 添加设备」也能拿到一条新的。只有服务器地址也可以，粘贴进来会告诉你下一步。", "Paste the server’s connection link, which looks like https://….workers.dev/pair#qk_…. Quiet showed it when the server was deployed; Settings › Sync › Add Device on a device that’s connected gives a new one. The server’s address alone works too: paste it and you’re told what’s next.") }
 }
@@ -40,13 +41,15 @@ pub fn address_card(base: &str, cloudflare: bool, google: bool, on: &OnAct, conn
     let deploys = !phone_like() && !crate::platform::web_client();
     let section = || div().w_full().px(px(g.item_px)).py(px(g.item_py)).flex().flex_col().gap(px(8.));
     let title = |t: String| div().text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).text_color(color::foreground()).child(t);
-    if google {
+    // the server's own site (`own_site`) has nowhere else to go: this card, no 取消, its Google when it has one
+    let site = crate::platform::own_site();
+    if google || site {
         return Card::new("sync-own-address").w_full()
             .child(section().pt(px(16.)).child(title(crate::localized_format!("登录 {}", "Sign in to {}", host(base))))
-                .child(muted(tr("用公司的 Google 账号登录这台服务器。登录后能看到和你共享的工作区。", "Sign in to this server with your company Google account. You’ll see the workspaces shared with you.")))
+                .when(google, |d| d.child(muted(tr("用公司的 Google 账号登录这台服务器。登录后能看到和你共享的工作区。", "Sign in to this server with your company Google account. You’ll see the workspaces shared with you.")))
                 .child(div().flex().items_center().gap(px(8.))
                     .child(div().relative().child(Button::primary("sync-own-google").sized(ButtonSize::Sm).label(tr("用 Google 登录", "Sign in with Google")).disabled(busy).on_click(send(on, Act::GoogleHere(base.to_string())))).children(crate::devtools::anchor_probe("sync-own-google")))
-                    .when(cancel, |d| d.child(Button::ghost("sync-own-address-cancel").sized(ButtonSize::Sm).label(tr("取消", "Cancel")).on_click(send(on, Act::DismissSetup))))))
+                    .when(cancel && !site, |d| d.child(Button::ghost("sync-own-address-cancel").sized(ButtonSize::Sm).label(tr("取消", "Cancel")).on_click(send(on, Act::DismissSetup)))))))
             .child(Separator::new())
             .child(section().child(muted(what_link_is()))
                 .when_some(connect, |d, c| d.child(div().w_full().flex().items_center().gap(px(8.)).child(div().flex_1().min_w_0().child(c))
@@ -235,7 +238,7 @@ pub fn choosing(s: &CloudStatus) -> bool {
 /// The web client holds one at a time (its copies and session are this browser's): only before connecting.
 /// Without [`crate::cloud::selfhost_entries`] only while on one already (to go back to Quiet's).
 pub fn shows_chooser(s: &CloudStatus) -> bool {
-    let on = crate::cloud::selfhost_entries();
+    let on = crate::cloud::selfhost_entries() && !crate::platform::own_site();
     if crate::platform::web_client() { return on && s.server.is_none() && (choosing(s) || matches!(s.account, AccountState::SignedOut | AccountState::SigningIn)) }
     s.server.is_some() || on && (choosing(s) || matches!(s.account, AccountState::SignedOut | AccountState::SigningIn))
 }
@@ -261,6 +264,9 @@ pub fn setup(s: &CloudStatus, on: &OnAct, inputs: Option<Inputs>) -> Div {
     let deploys = !phone_like() && !crate::platform::web_client();
     // an address with no key: where the key comes from, the box for a link in it
     if let Some(Setup::Address { base, cloudflare, google }) = &s.setup { return div().w_full().flex().flex_col().gap(px(g.section_gap)).children(offered).children(failure).child(address_card(base, *cloudflare, *google, on, connect, busy, true)) }
+    // on a server's own site, connecting or not having got in: still that server's card
+    #[cfg(target_family = "wasm")]
+    if let Some((base, google)) = crate::cloud::web::site() { return div().w_full().flex().flex_col().gap(px(g.section_gap)).children(offered).children(failure).child(address_card(&base, false, google, on, connect, busy, false)) }
     let connect_row = div().w_full().px(px(g.item_px)).py(px(g.item_py)).flex().flex_col().gap(px(10.))
         .child(muted(what_link_is()))
         .child(div().w_full().flex().items_center().gap(px(8.))
@@ -367,7 +373,7 @@ pub fn disconnected(srv: &OwnServer, s: &CloudStatus, on: &OnAct, inputs: Option
     // nothing under way: where this server's key comes from, as for an address pasted alone
     if matches!(s.setup, None | Some(Setup::Choose)) || matches!(&s.setup, Some(Setup::Address { base, .. }) if *base == srv.base) {
         let connect = inputs.map(|i| i.connect);
-        return page.child(address_card(&srv.base, srv.cloudflare, srv.info.as_ref().is_some_and(|i| i.google.is_some()), on, connect, false, false));
+        return page.child(address_card(&srv.base, srv.cloudflare, srv.info.as_ref().is_some_and(|i| i.google.as_ref().is_some_and(|g| g.here())), on, connect, false, false));
     }
     page.child(setup(&CloudStatus { setup: s.setup.clone(), known: s.known.clone(), ..Default::default() }, on, inputs))
 }

@@ -210,21 +210,21 @@ export interface Status { ok: boolean; protocol: number; min_protocol: number; m
  */
 export interface ServerInfo {
   version: string; storage: "do" | "r2"; region: string; key: "set" | "weak" | "missing"; quota: number;
-  /** Its people sign in with Google (docs/design/cloud-teams.md): the desktop client to ask Google with, the company's domains. */
-  google?: { client_id: string; domains: string[] };
+  /** Its people sign in with Google (docs/design/cloud-teams.md): the client to ask Google with (`client_id` the desktop's, empty without one; `web_client_id` its own site's), the company's domains. */
+  google?: { client_id: string; web_client_id?: string; domains: string[] };
 }
 /**
  * A workspace shared on a self-hosted server: some of the owner's folders (a folder is in one at most) and who may
  * open them. `role`: the asker's. The owner makes and changes them; a member reads and writes the folders' files.
  */
-export interface Workspace { id: string; name: string; role: "owner" | "member"; libraries: string[]; members: WorkspaceMember[] }
+export interface Workspace { id: string; name: string; role: "owner" | "member"; /** Everyone who may sign in is in it, `members` or not. */ everyone: boolean; libraries: string[]; members: WorkspaceMember[] }
 /** `name`: Google's, once they have signed in here; until then null. */
 export interface WorkspaceMember { email: string; name: string | null }
 /** `GET /v1/workspaces`; `POST` makes one (`NewWorkspace`), `PATCH /v1/workspaces/:id` changes it, `DELETE` ends the sharing (the folders stay the owner's). */
 export interface Workspaces { workspaces: Workspace[] }
 export interface NewWorkspace { name: string }
 /** Each left out stays; given, `libraries` and `members` (addresses) are the whole of them. */
-export interface ChangeWorkspace { name?: string; libraries?: string[]; members?: string[] }
+export interface ChangeWorkspace { name?: string; everyone?: boolean; libraries?: string[]; members?: string[] }
 /** `POST /v1/auth/pair` (self-hosted): the server key or a one-time pairing code (`qp_…`), for a session like a sign-in's. */
 export interface PairSignIn { secret: string; device_id: string; device_name: string; platform: string }
 /** `POST /v1/pair`: a pairing code for another device, the link that carries it, when it stops working. */

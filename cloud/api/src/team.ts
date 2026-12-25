@@ -1,6 +1,6 @@
 // People on a self-hosted server (docs/design/cloud-teams.md). Its owner (the key, or OWNER_EMAIL with
 // Google) has every folder and shares some of them as workspaces; anyone at the company's Google domain
-// may sign in, and reaches the folders of the workspaces their address is on, nothing else. A member's
+// may sign in, and reaches the folders of the workspaces their address is on or that are everyone's, nothing else. A member's
 // session never enters `route`: `memberRoute` names what it may do, and all the rest is refused.
 //
 // shortcut: files are kept by their hash under the one owner, so a member who already knows the hash of a
@@ -19,15 +19,16 @@ const address = (s: unknown) => typeof s === "string" ? s.trim().toLowerCase() :
 
 /** For `/v1/status`: how to sign in with Google here; nothing when it isn't set up. */
 export function googleOf(env: Env): Pick<ServerInfo, "google"> {
-  const domains = list(env.GOOGLE_DOMAINS), client_id = env.GOOGLE_DESKTOP_CLIENT_ID;
-  return client_id && env.GOOGLE_DESKTOP_CLIENT_SECRET && domains.length ? { google: { client_id, domains } } : {};
+  const domains = list(env.GOOGLE_DOMAINS), client_id = (env.GOOGLE_DESKTOP_CLIENT_SECRET && env.GOOGLE_DESKTOP_CLIENT_ID) || "";
+  const web_client_id = (env.PUBLIC_URL && env.GOOGLE_WEB_CLIENT_SECRET && env.GOOGLE_WEB_CLIENT_ID) || undefined;
+  return (client_id || web_client_id) && domains.length ? { google: { client_id, web_client_id, domains } } : {};
 }
 
 /** `POST /v1/auth/google`: someone at the company's domain, by Google's own word for it (`hd`): anyone may make a plain Google account with a company address. */
 export async function signIn(env: Env, req: Request): Promise<SignedIn> {
   const g = googleOf(env).google;
   if (!g) return fail("not_found", "this server has no Google sign-in: connect with its key (POST /v1/auth/pair)");
-  env.GOOGLE_CLIENT_IDS = g.client_id;
+  env.GOOGLE_CLIENT_IDS = [g.client_id, g.web_client_id].filter(Boolean).join(",");
   const admin = await owner(env);
   return signInTeam(env, req, (id) => {
     if (!id.hd || !g.domains.includes(id.hd.toLowerCase())) return fail("forbidden", `only Google accounts of ${g.domains.join(", ")} may sign in here`);
@@ -37,16 +38,19 @@ export async function signIn(env: Env, req: Request): Promise<SignedIn> {
 
 // ---- workspaces ----
 
-/** The workspaces, with their folders and people: all of them, or those `email` is on. */
+/** The workspaces a member (bound: their address) is in: those they were added to, and everyone's. */
+const MINE = "(SELECT workspace_id FROM workspace_members WHERE email = ? UNION SELECT id FROM workspaces WHERE everyone = 1)";
+
+/** The workspaces, with their folders and people: all of them, or those `email` is in. */
 async function workspaces(env: Env, email: string | null): Promise<Workspace[]> {
-  const mine = email === null ? "" : " WHERE id IN (SELECT workspace_id FROM workspace_members WHERE email = ?)", arg = email === null ? [] : [email];
+  const mine = email === null ? "" : ` WHERE id IN ${MINE}`, arg = email === null ? [] : [email];
   const [ws, libs, people] = await env.DB.batch<any>([
-    env.DB.prepare(`SELECT id, name FROM workspaces${mine} ORDER BY created_at`).bind(...arg),
+    env.DB.prepare(`SELECT id, name, everyone FROM workspaces${mine} ORDER BY created_at`).bind(...arg),
     env.DB.prepare("SELECT id, workspace_id FROM libraries WHERE workspace_id IS NOT NULL AND deleted_at IS NULL ORDER BY created_at"),
     env.DB.prepare("SELECT m.workspace_id, m.email, (SELECT u.name FROM users u WHERE lower(u.email) = m.email AND u.deleted_at IS NULL ORDER BY u.created_at DESC LIMIT 1) AS name FROM workspace_members m ORDER BY m.added_at, m.email"),
   ]);
   return ws.results.map((w) => ({
-    id: w.id, name: w.name, role: email === null ? "owner" : "member",
+    id: w.id, name: w.name, role: email === null ? "owner" : "member", everyone: !!w.everyone,
     libraries: libs.results.filter((l) => l.workspace_id === w.id).map((l) => l.id),
     members: people.results.filter((m) => m.workspace_id === w.id).map((m) => ({ email: m.email, name: m.name ?? null })),
   }));
@@ -63,6 +67,10 @@ const nameOf = (n: unknown) => { const s = typeof n === "string" ? n.trim().slic
 async function change(env: Env, id: string, b: ChangeWorkspace) {
   const t = now(), todo = [env.DB.prepare("UPDATE workspaces SET updated_at = ? WHERE id = ?").bind(t, id)];
   if (b.name !== undefined) todo.push(env.DB.prepare("UPDATE workspaces SET name = ? WHERE id = ?").bind(nameOf(b.name), id));
+  if (b.everyone !== undefined) {
+    if (typeof b.everyone !== "boolean") fail("bad_request", "everyone");
+    todo.push(env.DB.prepare("UPDATE workspaces SET everyone = ? WHERE id = ?").bind(b.everyone ? 1 : 0, id));
+  }
   if (b.libraries !== undefined) {
     const ids = [...new Set(b.libraries)];
     if (!Array.isArray(b.libraries) || ids.length > 200 || !ids.every((l) => /^l_[a-z2-7]{10,40}$/.test(l))) fail("bad_request", "libraries");
@@ -80,7 +88,7 @@ async function change(env: Env, id: string, b: ChangeWorkspace) {
   }
   todo.push(env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'workspace', ?, ?)").bind(OWNER, `${id} ${Object.keys(b).join(" ")}`.slice(0, 200), t));
   await env.DB.batch(todo);
-  if (b.libraries !== undefined || b.members !== undefined) await recheck(env);
+  if (b.libraries !== undefined || b.members !== undefined || b.everyone !== undefined) await recheck(env);
 }
 
 /** `/v1/workspaces…` from the server's owner. */
@@ -131,7 +139,7 @@ export async function memberRoute(req: Request, env: Env, who: Who, parts: strin
   // The files are the owner's, and so is the space they take.
   if (m === "GET" && path === "me") return json({ user: { id: u.id, email: u.email, name: u.name, picture: u.picture ?? null, plan: "member" }, usage: { current: 0, history: 0, quota: quota(env) }, limits: { max_file_bytes: P.max_file_bytes, max_files_per_library: P.max_files_per_library, upload_bytes_per_hour: P.upload_bytes_per_hour }, sign_ins: await signInsOf(env, who.user) } satisfies Me);
   if (m === "GET" && path === "workspaces") return json({ workspaces: await workspaces(env, email) });
-  const shared = "user_id = ? AND deleted_at IS NULL AND workspace_id IN (SELECT workspace_id FROM workspace_members WHERE email = ?)";
+  const shared = `user_id = ? AND deleted_at IS NULL AND workspace_id IN ${MINE}`;
   if (m === "GET" && path === "libraries") {
     if (new URL(req.url).searchParams.get("deleted") === "1") return json({ libraries: [] });
     return json({ libraries: (await env.DB.prepare(`SELECT * FROM libraries WHERE ${shared} ORDER BY created_at`).bind(OWNER, email).all<any>()).results.map(ops.library) });

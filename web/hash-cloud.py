@@ -1,7 +1,7 @@
 # web/build-cloud.sh's second half: the built files (wasm-bindgen's output, fonts/,
 # assets-late.bin) and web/'s (cloud.html, cloud.css, boot.js, sync-worker.js, ahead.js, sw.js)
 # into the site's layout, each under a name by its content.
-# usage: python3 web/hash-cloud.py <built dir> <web dir> <out dir> [--fast]
+# usage: python3 web/hash-cloud.py <built dir> <web dir> <out dir> [--fast] [--own]
 import hashlib, json, re, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -60,7 +60,8 @@ manifest["wasmSize"] = len(wasm)
 manifest["webgpuSize"] = len(webgpu)
 manifest["parts"] = parts
 b = text(web / "boot.js")
-assert "{/*ASSETS*/}" in b
+assert "{/*ASSETS*/}" in b and "window.QUIET_OWN = false" in b
+if "--own" in sys.argv: b = b.replace("window.QUIET_OWN = false", "window.QUIET_OWN = true")
 put("boot.js", b.replace("{/*ASSETS*/}", json.dumps(manifest, separators=(",", ":"))).encode())
 
 # The page: each ./name to its address.

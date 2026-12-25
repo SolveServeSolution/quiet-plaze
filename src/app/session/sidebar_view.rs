@@ -55,15 +55,15 @@ impl Workspace {
         self.settle_sidebar_drop(cx);
         crate::devtools::rows_begin(window);
 
-        // Not in a phone's drawer: folders aren't added there.
-        let add = (!self.drawer(window) && !crate::cloud::sync_first()).then(|| crate::ui::header_icon("section-add", "folder-plus").tip(if cfg!(target_family = "wasm") { crate::l10n::tr("新建文件夹", "New Folder") } else { crate::l10n::tr("添加文件夹", "Add Folder") }, Some(crate::shortcuts::hint("workspace::OpenFolder", "⌘ + ⇧ + O")))
+        // Not in a phone's drawer: folders aren't added there. Nor by a member on a server's own site: they are its owner's.
+        let add = (!self.drawer(window) && !(cfg!(target_family = "wasm") && crate::cloud::Cloud::status(cx).member) && !crate::cloud::sync_first()).then(|| crate::ui::header_icon("section-add", "folder-plus").tip(if cfg!(target_family = "wasm") { crate::l10n::tr("新建文件夹", "New Folder") } else { crate::l10n::tr("添加文件夹", "Add Folder") }, Some(crate::shortcuts::hint("workspace::OpenFolder", "⌘ + ⇧ + O")))
             .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.open_folder_dialog(window, cx))));
         // 排序 beside it: the global order (显示 › 排序 on a top-level folder's page, one setting). Not in a phone's drawer.
         let sort = (!self.drawer(window)).then(|| self.sidebar_sort_button(cx));
         let header = self.sidebar_header(Some(div().flex().items_center().gap(px(crate::design::HEADER_ACTIONS_GAP)).children(sort).children(add)), cx);
 
         // The workspace this window shows, opening their menu.
-        let nav = div().flex_none().children((self.store.keeps_spaces() && !self.drawer(window))
+        let nav = div().flex_none().children(self.store.keeps_spaces()
             .then(|| crate::spaces::switcher(&self.space_row(), self.space_menu.as_ref().is_some_and(|m| m.folder.is_none()), &self.more_bounds, &self.spaces_to(cx))));
 
         // 置顶 and 我的文档's heading stand still above the list, as 我的文档's own header (the

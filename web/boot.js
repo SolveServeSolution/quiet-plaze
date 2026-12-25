@@ -5,6 +5,8 @@ window.QUIET_ASSETS = {/*ASSETS*/};
 // Says to src/web.rs that this page is the cloud client, not the site's demo, and keeps
 // this load's errors for debugging.
 window.QUIET_CLOUD = true;
+// The site of a server of one's own (web/build-cloud.sh OWN=1): it signs in to that server, at this address.
+window.QUIET_OWN = false;
 window.quietErrors = [];
 const err = console.error.bind(console);
 console.error = (...a) => { window.quietErrors.push(a.map(String).join(" ").slice(0, 600)); err(...a); };
@@ -45,7 +47,7 @@ function start() {
   const worker = new Worker(A["sync-worker.js"], { type: "module" });
   const early = [];
   worker.onmessage = (e) => early.push(e.data);
-  worker.postMessage({ t: "hello", library: new URLSearchParams(location.search).get("library") });
+  worker.postMessage({ t: "hello", library: new URLSearchParams(location.search).get("library"), google: googleAnswer() });
   window.quietSync = { worker, early };
   keepPictures();
   const bar = skeleton();
@@ -57,6 +59,27 @@ function start() {
     .then(() => which)
     .then((e) => navigator.serviceWorker?.register(`/sw.js?editor=${e.name}`).catch((err) => console.warn("service worker", err)))
     .catch((e) => { document.getElementById("skeleton")?.remove(); status(`This browser could not start Quiet (${e}).`); console.error(e); });
+}
+
+// Signing in with Google on such a site (src/cloud/web.rs google_here): Google's page with the server's web
+// client (PKCE), back to `/?code=…&state=…`; the code and what only this tab knows go to the sync worker, and
+// the server trades them (cloud/api/src/auth.ts tradeCode). A code this tab didn't ask for is dropped.
+window.quietGoogle = async (client_id) => {
+  const b64 = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const [state, nonce, code_verifier] = [0, 0, 0].map(() => b64(crypto.getRandomValues(new Uint8Array(32))));
+  const redirect_uri = `${location.origin}/`, code_challenge = b64(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(code_verifier)));
+  sessionStorage.setItem("quiet.google", JSON.stringify({ state, nonce, code_verifier, redirect_uri }));
+  location.href = `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({ client_id, redirect_uri, response_type: "code", scope: "openid email profile", state, nonce, code_challenge, code_challenge_method: "S256", prompt: "select_account" })}`;
+};
+function googleAnswer() {
+  const q = new URLSearchParams(location.search);
+  if (!window.QUIET_OWN || !q.has("state")) return null;
+  history.replaceState(null, "", "/");
+  try {
+    const { state, ...asked } = JSON.parse(sessionStorage.getItem("quiet.google"));
+    sessionStorage.removeItem("quiet.google");
+    return q.get("code") && q.get("state") === state ? { ...asked, code: q.get("code") } : null;
+  } catch { return null; }
 }
 
 /** Words under the skeleton once loading takes a while (on a phone, many seconds): how much of the

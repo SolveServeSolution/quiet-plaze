@@ -88,6 +88,16 @@ struct Page {
     /// and the session's token there, which the page's own calls carry. None: Quiet's service.
     server: Option<OwnServer>,
     token: Option<String>,
+    /// On a server's own site (`platform::own_site`): what its `/v1/status` said, signed in or not.
+    site: Option<api::ServerInfo>,
+    /// The shared workspaces there (cloud-teams.md): the owner's, or those this person is in.
+    /// None: not said yet.
+    workspaces: Option<Vec<api::Workspace>>,
+    /// Their folders opened here this visit (one closed after stays closed), and one just made, to show.
+    joined: HashSet<String>,
+    made_space: Option<String>,
+    /// Settings › Sync is to be opened: signing in there didn't work.
+    want_sync: bool,
     /// Connecting to one, a link to add a device with, or why that didn't work (Settings › Sync).
     setup: Option<Setup>,
     /// Library folders renamed this visit (from, to): what the journal still names at the old
@@ -310,7 +320,7 @@ fn handle(msg: &JsValue) {
                 let mut p = p.borrow_mut();
                 // Said once, at start (connecting starts the page over).
                 if t == "ready" && let Some(v) = json::<serde_json::Value>(&get(msg, "server")) && let Some(base) = v.get("base").and_then(|b| b.as_str()) {
-                    p.server = Some(OwnServer { base: base.into(), info: None, cloudflare: false });
+                    p.server = Some(OwnServer { base: base.into(), info: p.site.clone(), cloudflare: false });
                     p.token = v.get("token").and_then(|t| t.as_str()).filter(|t| !t.is_empty()).map(String::from);
                 }
                 if let Some(u) = json(&get(msg, "user")) { p.user = Some(u) }
@@ -350,7 +360,15 @@ fn handle(msg: &JsValue) {
             if let Some(tx) = PAGE.with(|p| p.borrow_mut().waiting.remove(&id)) { let _ = tx.send(r); }
         }
         // The session ended: the folders stay, nothing syncs, the footer offers to sign in again.
-        "signed_out" => PAGE.with(|p| { let mut p = p.borrow_mut(); p.user = None; p.status_changed = true; }),
+        // A server's own site opens on signing in to it.
+        "signed_out" => PAGE.with(|p| { let mut p = p.borrow_mut(); p.user = None; p.want_sync = crate::platform::own_site(); p.status_changed = true; }),
+        "google_failed" => {
+            let e = get(msg, "error").as_string().unwrap_or_default();
+            // The server's own words for a refusal (an account of another company): connect_error's are about keys.
+            let v: serde_json::Value = serde_json::from_str(&e).unwrap_or_default();
+            own_failed(match v["message"].as_str() { Some(m) if v["kind"] == "auth" => m.to_string(), _ => connect_error(&e, &super::ui::own::host(&origin())) });
+            PAGE.with(|p| p.borrow_mut().want_sync = true);
+        }
         // The copies here are gone: end the session and go.
         "forgotten" => sign_out_now(),
         "stale" => {
@@ -477,6 +495,7 @@ thread_local! { static AWAY: std::cell::Cell<Option<fn(&mut App)>> = const { std
 pub fn on_away(keep: fn(&mut App)) { AWAY.set(Some(keep)) }
 
 pub fn init(cx: &mut App) {
+    if crate::platform::own_site() { ask_site() }
     rebuild(cx);
     // A tab put in the background runs its timers about once a minute, and a closed one not at
     // all: what the editor holds goes to the worker (which isn't held back) as the tab goes.
@@ -517,13 +536,14 @@ pub fn pump(cx: &mut App) {
                 .description(crate::l10n::tr("这里的副本已清除，云端的文件夹都还在。重新登录就能接着用。", "Its copies here are cleared; your folders are still in the cloud. Sign in again to pick up where you left off."))), cx);
         }
     }
+    if SETTINGS_ASKED.get() && PAGE.with(|p| std::mem::take(&mut p.borrow_mut().want_sync)) { super::ask(super::Ask::OpenSync, cx); }
     // The session ended with unsynced files here: sign in again, download them, or clear (src/trash.rs).
     if let Some(files) = PAGE.with(|p| p.borrow_mut().stale.take()) {
         let shown: Vec<String> = files.iter().map(|f| f.trim_start_matches(CLOUD_ROOT).trim_start_matches(LOCAL_ROOT).trim_start_matches('/').to_string()).collect();
         super::ask(super::Ask::ClearBrowser(shown), cx);
     }
     let (arrived, changed) = PAGE.with(|p| { let mut p = p.borrow_mut(); (std::mem::take(&mut p.arrived), std::mem::take(&mut p.status_changed)) });
-    if changed { rebuild(cx) }
+    if changed { rebuild(cx); follow_workspaces(cx) }
     // A library's first download: the loading layer while it comes (only over an empty window:
     // other folders here stay in view), then the windows list what came, rather than at their
     // next look, as it fades out.
@@ -630,6 +650,23 @@ fn notice_closed(cx: &mut App) {
     for id in closed { post("close", |o| set(o, "id", &id.as_str().into())) }
 }
 
+/// On a server's own site the sidebar's workspaces are the server's (cloud-teams.md): their folders open here by
+/// themselves, and the window follows (asked again next frame while there is none).
+fn follow_workspaces(cx: &mut App) {
+    if !crate::platform::own_site() { return }
+    let Some((shared, personal, front, join)) = PAGE.with(|p| {
+        let mut p = p.borrow_mut();
+        let (all, owner) = (p.workspaces.clone()?, p.user.as_ref()?.id == api::OWNER);
+        let join: Vec<String> = p.libraries.iter().map(|l| l.id.clone()).filter(|l| all.iter().any(|w| w.libraries.contains(l)) && !p.opened.iter().any(|o| o.id == *l) && !p.joined.contains(l)).collect();
+        p.joined.extend(join.iter().cloned());
+        // (made, but not in the list yet: next time)
+        let front = p.made_space.take_if(|id| all.iter().any(|w| w.id == *id));
+        Some((all.into_iter().map(|w| (w.id, w.name, w.libraries)).collect::<Vec<_>>(), owner, front, join))
+    }) else { return };
+    for id in join { post("open", |o| set(o, "library", &id.as_str().into())) }
+    if !super::ask(super::Ask::FollowSpaces { shared, personal, front: front.clone() }, cx) { PAGE.with(|p| { let mut p = p.borrow_mut(); p.made_space = front; p.status_changed = true; }) }
+}
+
 /// The status from what the worker said and the sidebar's folders.
 fn rebuild(cx: &mut App) {
     let tops = cx.global::<crate::shared_store::SharedStore>().shown_tops();
@@ -637,10 +674,11 @@ fn rebuild(cx: &mut App) {
     let mut pending = std::collections::BTreeMap::new();
     let status = PAGE.with(|p| {
         let p = p.borrow();
-        // A server of one's own has no account to show (its one user is `Quiet`): the server, by its address.
+        // Its owner has no account to show there (the user is `Quiet`): the server, by its address. A member has their own.
+        let member = p.server.is_some() && p.user.as_ref().is_some_and(|u| u.id != api::OWNER);
         let user = p.user.as_ref().map(|u| match &p.server {
-            Some(srv) => User { name: crate::l10n::tr("自己的服务器", "Your own server").into(), email: super::ui::own::host(&srv.base), picture: None, ..u.clone() },
-            None => u.clone(),
+            Some(srv) if !member => User { name: crate::l10n::tr("自己的服务器", "Your own server").into(), email: super::ui::own::host(&srv.base), picture: None, ..u.clone() },
+            _ => u.clone(),
         });
         let account = match &user { Some(u) => AccountState::SignedIn { email: u.email.clone(), name: u.name.clone(), picture: u.picture.clone() }, None => AccountState::SignedOut };
         let folders = tops.iter().map(|(key, name, root, _)| {
@@ -648,15 +686,18 @@ fn rebuild(cx: &mut App) {
             let list = if open { conflict::pending(&data, key, root) } else { vec![] };
             let n = list.len();
             if n > 0 { pending.insert(key.clone(), list); }
-            let state = if open { p.states.get(key).cloned().unwrap_or(SyncState::Syncing { phase: Phase::Checking, done: 0, total: 0, bytes: None }) } else { SyncState::Off };
+            let state = if open { match p.states.get(key) {
+                Some(SyncState::Attention(Reason::LibraryGone)) if member => SyncState::Attention(Reason::NotShared),
+                s => s.cloned().unwrap_or(SyncState::Syncing { phase: Phase::Checking, done: 0, total: 0, bytes: None }),
+            } } else { SyncState::Off };
             FolderSync { key: key.clone(), name: name.clone(), library: open.then(|| key.clone()), state, conflicts: n }
         }).collect();
         // An encrypted folder this browser can't open yet has no name to show: its row says so, with 输入恢复码….
         let elsewhere = p.libraries.iter().filter(|l| !p.opened.iter().any(|o| o.id == l.id)).cloned().collect();
         save_shell(tops.iter().map(|(_, name, _, _)| name.clone()).collect(), user.as_ref());
         let signed_in = p.user.is_some();
-        CloudStatus { account, usage: p.usage, folders, elsewhere, devices: if signed_in { p.devices.clone() } else { vec![] }, sign_ins: if signed_in && p.server.is_none() { p.sign_ins.clone() } else { vec![] },
-            deleted: if signed_in { p.deleted.clone() } else { vec![] }, export: if signed_in { p.export.clone() } else { None }, space: if signed_in { p.space.clone() } else { None }, pending: std::mem::take(&mut pending), e2ee: if signed_in { E2ee { recovering: p.recovering, recover_error: p.recover_error.clone() } } else { E2ee::default() }, server: p.server.clone(), setup: p.setup.clone(), ..Default::default() }
+        CloudStatus { account, usage: p.usage.filter(|_| !member), member, workspaces: if signed_in { p.workspaces.clone().unwrap_or_default() } else { vec![] }, setup: p.setup.clone().or_else(|| p.at_home()), folders, elsewhere, devices: if signed_in { p.devices.clone() } else { vec![] }, sign_ins: if signed_in && p.server.is_none() { p.sign_ins.clone() } else { vec![] },
+            deleted: if signed_in { p.deleted.clone() } else { vec![] }, export: if signed_in { p.export.clone() } else { None }, space: if signed_in { p.space.clone() } else { None }, pending: std::mem::take(&mut pending), e2ee: if signed_in { E2ee { recovering: p.recovering, recover_error: p.recover_error.clone() } } else { E2ee::default() }, server: p.server.clone(), ..Default::default() }
     });
     let files = status.pending.iter().flat_map(|(k, l)| { let root = tops.iter().find(|t| &t.0 == k).map(|t| t.2.clone()); l.iter().filter_map(move |p| root.as_ref().map(|r| r.join(&p.path))) }).collect();
     cx.update_global::<Cloud, _>(|c, _| c.conflicted = files);
@@ -665,8 +706,11 @@ fn rebuild(cx: &mut App) {
 
 // ------------------------------------------------------------ Cloud's actions
 
-/// Signing in happens on app.quiet.md's own page.
-pub fn sign_in(provider: super::Provider, _: &mut App) { go(&format!("/auth/{}?next=%2F", provider.id())) }
+/// Signing in happens on app.quiet.md's own page; on a server's own site, there.
+pub fn sign_in(provider: super::Provider, cx: &mut App) {
+    if !crate::platform::own_site() { return go(&format!("/auth/{}?next=%2F", provider.id())) }
+    if PAGE.with(|p| p.borrow().google()) { google_here(&origin(), cx) } else { super::ask(super::Ask::OpenSync, cx); }
+}
 /// Adding a way to sign in too: the worker's page, then back to Settings › Sync (`linked=` or `link_error=`).
 pub fn add_sign_in(provider: super::Provider, _: &mut App) { go(&format!("/auth/{}?link=1", provider.id())) }
 pub fn cancel_add(_: &mut App) {}
@@ -839,17 +883,41 @@ pub fn refresh_account() {
     wasm_bindgen_futures::spawn_local(async {
         // A server of one's own: what it runs (the server card) in place of the ways to sign in, which it has none of.
         let about = if own() { "/v1/status" } else { "/v1/me" };
-        let (s, d, x, me) = futures::join!(call("GET", "/v1/sessions", None), call("GET", "/v1/libraries?deleted=1", None), call("GET", "/v1/me/export", None), call("GET", about, None));
+        let (s, d, x, me, w) = futures::join!(call("GET", "/v1/sessions", None), call("GET", "/v1/libraries?deleted=1", None), call("GET", "/v1/me/export", None), call("GET", about, None), workspaces());
         PAGE.with(|p| {
             let mut p = p.borrow_mut();
             if let Some(srv) = p.server.as_mut() && let Some(st) = me.as_ref().ok().and_then(|v| serde_json::from_value::<api::Status>(v.clone()).ok()) { srv.info = st.server }
             if p.server.is_none() && let Some(me) = me.ok().and_then(|v| serde_json::from_value::<api::Me>(v).ok()) { p.sign_ins = me.sign_ins }
+            if w.is_some() { p.workspaces = w }
             if let Some(s) = s.ok().and_then(|v| serde_json::from_value::<api::Sessions>(v).ok()) { p.devices = s.sessions }
             if let Some(d) = d.ok().and_then(|v| serde_json::from_value::<api::DeletedLibraries>(v).ok()) { p.deleted = d.libraries }
             if let Some(x) = x.ok().and_then(|v| serde_json::from_value::<api::Exports>(v).ok()) { p.export = x.exports.into_iter().next() }
             p.status_changed = true;
         });
     });
+}
+/// The shared workspaces on a server of one's own; None on Quiet's service, or when it didn't answer (an older server).
+async fn workspaces() -> Option<Vec<api::Workspace>> {
+    if !own() { return None }
+    serde_json::from_value::<api::Workspaces>(call("GET", "/v1/workspaces", None).await.ok()?).ok().map(|w| w.workspaces)
+}
+/// The owner's: shared workspace `id` (None: a new one) made what `c` says; an error in words for its dialog.
+pub fn share(id: Option<String>, c: api::ChangeWorkspace, cx: &mut App) -> Task<Result<(), String>> {
+    cx.spawn(async move |_| {
+        let made = match &id { Some(_) => None, None => Some(call("POST", "/v1/workspaces", Some(serde_json::json!({ "name": c.name }))).await?) };
+        let Some(id) = id.or_else(|| made.as_ref()?.get("id")?.as_str().map(String::from)) else { return Err("no workspace came back".into()) };
+        let r = call("PATCH", &format!("/v1/workspaces/{id}"), Some(serde_json::to_value(&c).expect("encodes"))).await;
+        // refused (an address of another company): the one just made for it goes too
+        if r.is_err() && made.is_some() { let _ = call("DELETE", &format!("/v1/workspaces/{id}"), None).await; }
+        if r.is_ok() && made.is_some() { PAGE.with(|p| p.borrow_mut().made_space = Some(id)); }
+        refresh_account();
+        r.map(|_| ())
+    })
+}
+/// 停止共享 workspace `id`: its folders stay the owner's.
+pub fn unshare(id: &str, _: &mut App) {
+    let path = format!("/v1/workspaces/{id}");
+    wasm_bindgen_futures::spawn_local(async move { if let Err(e) = call("DELETE", &path, None).await { warn(&e) } refresh_account() });
 }
 /// Asked for again after a minute, or every 4 s while an export is being packed.
 fn account_tick() {
@@ -1036,7 +1104,8 @@ thread_local! {
 
 /// 新建文件夹 (the web's 添加文件夹): signed in, a folder in the cloud, made through the service and
 /// opened here by the worker; signed out, a folder of this browser. The window opens it once listed.
-pub fn new_folder(name: &str) {
+/// Made while a shared workspace is in front (`space`), it is that one's.
+pub fn new_folder(name: &str, space: String) {
     let name: String = name.trim().chars().map(|c| if matches!(c, '/' | '\\' | ':') { '-' } else { c }).collect();
     let name = if name.is_empty() || name.starts_with('.') { crate::l10n::tr("未命名文件夹", "Untitled folder").to_string() } else { name };
     if PAGE.with(|p| p.borrow().user.is_none()) {
@@ -1053,6 +1122,13 @@ pub fn new_folder(name: &str) {
             .and_then(|v| serde_json::from_value::<Library>(v).map_err(|e| e.to_string()));
         match made {
             Ok(lib) => {
+                if let Some(w) = PAGE.with(|p| p.borrow().workspaces.iter().flatten().find(|w| w.id == space).cloned()) {
+                    let libraries: Vec<String> = w.libraries.into_iter().chain([lib.id.clone()]).collect();
+                    // not taken: the folder is there all the same, the owner's alone
+                    if let Err(e) = call("PATCH", &format!("/v1/workspaces/{space}"), Some(serde_json::json!({ "libraries": libraries }))).await {
+                        MAKE_FAILED.with(|f| *f.borrow_mut() = Some((crate::l10n::tr("文件夹没有共享", "The folder wasn’t shared").to_string(), e)));
+                    } else if let Some(all) = workspaces().await { PAGE.with(|p| p.borrow_mut().workspaces = Some(all)); }
+                }
                 WANT_OPEN.with(|w| *w.borrow_mut() = Some(lib.id.clone()));
                 post("open", |o| { set(o, "library", &lib.id.as_str().into()); set(o, "made", &serde_json::to_string(&lib).expect("encodes").into()); });
             }
@@ -1188,6 +1264,36 @@ pub fn version_at(key: &str, commit: &str, path: &str, cx: &mut App) -> Task<any
 
 fn set_setup(s: Option<Setup>) { PAGE.with(|p| { let mut p = p.borrow_mut(); p.setup = s; p.status_changed = true; }) }
 
+/// The page's own address (`https://notes.example.com`).
+fn origin() -> String { web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_default() }
+
+impl Page {
+    /// What Settings › Sync asks on a server's own site while nobody is signed in: that server's sign-in.
+    fn at_home(&self) -> Option<Setup> {
+        (crate::platform::own_site() && self.user.is_none() && self.server.is_none()).then(|| Setup::Address { base: origin(), cloudflare: false, google: self.google() })
+    }
+    fn google(&self) -> bool { self.site.as_ref().and_then(|s| s.google.as_ref()).is_some_and(|g| g.here()) }
+}
+
+/// The server whose site this is, and whether it takes Google sign-ins here.
+pub fn site() -> Option<(String, bool)> { crate::platform::own_site().then(|| (origin(), PAGE.with(|p| p.borrow().google()))) }
+
+/// On a server's own site: how to sign in there.
+fn ask_site() {
+    wasm_bindgen_futures::spawn_local(async {
+        let Some(info) = call("GET", "/v1/status", None).await.ok().and_then(|v| serde_json::from_value::<api::Status>(v).ok()).and_then(|s| s.server) else { return };
+        PAGE.with(|p| { let mut p = p.borrow_mut(); if let Some(s) = p.server.as_mut().filter(|s| s.info.is_none()) { s.info = Some(info.clone()) } p.site = Some(info); p.status_changed = true; });
+    });
+}
+
+/// Signs in to the server whose site this is with Google: its page, then back here (web/boot.js `quietGoogle`).
+pub fn google_here(_base: &str, cx: &mut App) {
+    let Some(id) = PAGE.with(|p| p.borrow().site.as_ref()?.google.as_ref()?.web_client_id.clone()) else { return };
+    flush_windows(cx);
+    send_edits();
+    if let Some(w) = web_sys::window() && let Ok(f) = Reflect::get(&w, &"quietGoogle".into()) && let Ok(f) = f.dyn_into::<js_sys::Function>() { let _ = f.call1(&w, &id.into()); }
+}
+
 fn own_failed(message: impl Into<String>) { set_setup(Some(Setup::Failed { message: message.into() })) }
 
 /// 自己的服务器 picked: its link is asked for.
@@ -1200,6 +1306,9 @@ pub fn use_server(_base: Option<&str>, _cx: &mut App) { set_setup(None) }
 /// Settings › Sync, where its folders come down.
 pub fn connect(text: &str, _cx: &mut App) {
     use fdl_core::app_url::Connection;
+    // On its own site the key alone will do.
+    let link = format!("{}/pair#{}", origin(), text.trim());
+    let text = if crate::platform::own_site() && !text.contains(['/', '#']) && Connection::parse(&link).is_some() { link.as_str() } else { text };
     let Some(c) = Connection::parse(text) else {
         // the server's address alone: what's missing and where to get it
         if let Some(base) = fdl_core::remote::cloud::local::address_only(text) { return set_setup(Some(Setup::Address { base, cloudflare: false, google: false })) }

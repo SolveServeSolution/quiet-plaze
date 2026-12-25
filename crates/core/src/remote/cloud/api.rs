@@ -671,16 +671,22 @@ pub struct ServerInfo {
     pub google: Option<GoogleServer>,
 }
 
-/// The desktop client to ask Google with, and the domains whose people may sign in.
+/// The clients to ask Google with (the desktop's, empty without one; the server's own site's), and the domains
+/// whose people may sign in.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GoogleServer { pub client_id: String, pub domains: Vec<String> }
+pub struct GoogleServer { pub client_id: String, #[serde(default, skip_serializing_if = "Option::is_none")] pub web_client_id: Option<String>, pub domains: Vec<String> }
+
+impl GoogleServer {
+    /// Whether this app can ask Google with it: a server may have the site's client only.
+    pub fn here(&self) -> bool { if cfg!(target_family = "wasm") { self.web_client_id.is_some() } else { !self.client_id.is_empty() } }
+}
 
 /// The id a server of one's own knows its owner by; anyone else signed in to it is a member.
 pub const OWNER: &str = "u_owner";
 
 /// Some of a server's folders (a folder is in one at most) and who may open them. `role`: the asker's, `owner` or `member`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Workspace { pub id: String, pub name: String, pub role: String, pub libraries: Vec<String>, pub members: Vec<WorkspaceMember> }
+pub struct Workspace { pub id: String, pub name: String, pub role: String, /** everyone who may sign in there is in it, `members` or not */ #[serde(default)] pub everyone: bool, pub libraries: Vec<String>, pub members: Vec<WorkspaceMember> }
 
 /// `name`: Google's, once they have signed in there.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -692,7 +698,7 @@ pub struct Workspaces { pub workspaces: Vec<Workspace> }
 
 /// `PATCH /v1/workspaces/:id`: the whole of each.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChangeWorkspace { pub name: String, pub libraries: Vec<String>, pub members: Vec<String> }
+pub struct ChangeWorkspace { pub name: String, pub everyone: bool, pub libraries: Vec<String>, pub members: Vec<String> }
 
 /// `POST /v1/auth/pair` (self-hosted): the server key or a one-time pairing code (`qp_…`), for a session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

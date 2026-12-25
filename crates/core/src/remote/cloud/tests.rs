@@ -534,7 +534,7 @@ fn status_and_records_round_trip() {
         known: vec!["https://sync.example.com".into()],
         sync_off: true,
         member: true,
-        workspaces: vec![api::Workspace { id: "w1".into(), name: "Team".into(), role: "member".into(), libraries: vec!["lib1".into()], members: vec![] }],
+        workspaces: vec![api::Workspace { id: "w1".into(), name: "Team".into(), role: "member".into(), everyone: false, libraries: vec!["lib1".into()], members: vec![] }],
         space: None,
         e2ee: E2ee { recovering: true, recover_error: Some("x".into()) },
     };

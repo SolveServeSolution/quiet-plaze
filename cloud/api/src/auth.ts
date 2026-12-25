@@ -91,14 +91,16 @@ async function tradeCode(env: Env, b: Partial<GoogleCode>): Promise<{ id_token: 
   if (typeof code !== "string" || !code) return fail("bad_request", "code");
   if (code.startsWith("dev:") || code.startsWith("test:")) return { id_token: code, nonce: undefined };
   if (typeof code_verifier !== "string" || typeof nonce !== "string" || !nonce || typeof redirect_uri !== "string") return fail("bad_request", "code");
-  // The desktop client's loopback, never anywhere else: this is no general trading post for codes.
-  if (!/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(redirect_uri)) return fail("bad_request", "redirect_uri");
-  if (!env.GOOGLE_DESKTOP_CLIENT_ID || !env.GOOGLE_DESKTOP_CLIENT_SECRET) return fail("bad_request", "code");
+  // The desktop client's loopback, or a self-hosted server's own site, never anywhere else: this is no general trading post for codes.
+  const web = env.MODE === "selfhost" && !!env.PUBLIC_URL && redirect_uri === `${env.PUBLIC_URL.replace(/\/$/, "")}/`;
+  if (!web && !/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(redirect_uri)) return fail("bad_request", "redirect_uri");
+  const [client_id, client_secret] = web ? [env.GOOGLE_WEB_CLIENT_ID, env.GOOGLE_WEB_CLIENT_SECRET] : [env.GOOGLE_DESKTOP_CLIENT_ID, env.GOOGLE_DESKTOP_CLIENT_SECRET];
+  if (!client_id || !client_secret) return fail("bad_request", "code");
   let r: Response;
   try {
     r = await send("https://oauth2.googleapis.com/token", {
       method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ code, client_id: env.GOOGLE_DESKTOP_CLIENT_ID, client_secret: env.GOOGLE_DESKTOP_CLIENT_SECRET, redirect_uri, grant_type: "authorization_code", code_verifier }),
+      body: new URLSearchParams({ code, client_id, client_secret, redirect_uri, grant_type: "authorization_code", code_verifier }),
     });
   } catch {
     return fail("unavailable", "Google couldn't be reached");

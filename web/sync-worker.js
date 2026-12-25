@@ -206,7 +206,7 @@ function status(extra = {}) {
 
 async function handle(m) {
   switch (m.t) {
-    case "hello": return start(m.library);
+    case "hello": return start(m.library, m.google);
     case "edits": {
       w.apply(m.files);
       await flush();
@@ -354,7 +354,7 @@ async function request(m) {
 
 // ---- Start: the copies from OPFS, who is signed in, the libraries to open.
 
-async function start(requested) {
+async function start(requested, google) {
   await init({ module_or_path: new URL("./quiet_sync_bg.wasm", import.meta.url) });
   let n = 0;
   try {
@@ -366,6 +366,12 @@ async function start(requested) {
   } catch (e) { console.warn("no OPFS: folders are kept in memory only", e); opfs = null; }
   await loadKeys();
   w = new QuietSync(location.origin, deviceName(), TAB);
+  // Back from Google's page, on the site of a server of one's own (boot.js): signed in there first.
+  if (google) {
+    const r = JSON.parse(w.sign_in_google(location.origin, JSON.stringify(google)));
+    if (r.error) post({ t: "google_failed", error: JSON.stringify(r.error) });
+    else { await flush(); w = new QuietSync(location.origin, deviceName(), TAB); }
+  }
   // A library's folder left behind by an older build (removed from the cloud, the page's late writes kept) goes.
   w.tidy();
   // With copies here, the window opens on them at once; who is signed in comes after.

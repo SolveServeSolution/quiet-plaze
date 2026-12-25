@@ -1128,7 +1128,7 @@ fn address(base: String, cx: &mut App) {
     let cloudflare = !super::sync_first() && Home::for_base(&base).cloudflare_token().is_some();
     if !super::sync_first() && let Some(rt) = the(cx) {
         let (http, tx, base) = (rt.http_to(&base), rt.events.clone(), base.clone());
-        runtime::background("cloud-address", move || if Home::for_base(&base).api(http, local::platform()).status().ok().and_then(|s| s.server?.google).is_some() { let _ = tx.send(Event::Setup(Some(Setup::Address { base, cloudflare, google: true }))); });
+        runtime::background("cloud-address", move || if Home::for_base(&base).api(http, local::platform()).status().ok().and_then(|s| s.server?.google).is_some_and(|g| g.here()) { let _ = tx.send(Event::Setup(Some(Setup::Address { base, cloudflare, google: true }))); });
     }
     setup(Some(Setup::Address { base, cloudflare, google: false }), cx)
 }

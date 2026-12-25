@@ -1,16 +1,68 @@
 # HTTPS (the certificate is fetched and renewed by itself), and nothing of the runtime's own let through:
 # its /cdn-cgi/ pages, and the MF- headers it takes orders from. The address limits go by is the caller's:
 # as another proxy in front says it, when QUIET_TRUST names one (dokploy.yaml).
+#
+# `/` is Quiet itself, in the browser (site/, built by web/build-cloud.sh with OWN=1), with the headers
+# cloud/web gives app.quiet.md's (html.ts APP_SECURITY); the server's own page is at /server.
 {
 	servers {
 		{$QUIET_TRUST}
 	}
 }
 {$QUIET_DOMAIN} {
+	root * /srv
+	# In a `handle` like the rest: a bare `respond` would run after them, too late.
 	@runtime path /cdn-cgi /cdn-cgi/*
-	respond @runtime 404
-	reverse_proxy {$QUIET_UPSTREAM:quiet:8787} {
-		header_up -MF-*
-		header_up CF-Connecting-IP {client_ip}
+	handle @runtime {
+		respond 404
+	}
+
+	@page path / /index.html
+	handle @page {
+		rewrite * /index.html
+		header {
+			Cache-Control no-store
+			X-Quiet-Shell 1
+			Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self' https: wss:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://quiet.md https://*.googleusercontent.com; font-src 'self' data:; frame-src blob:; object-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+			X-Frame-Options DENY
+			X-Content-Type-Options nosniff
+			Referrer-Policy strict-origin-when-cross-origin
+			Permissions-Policy "camera=(), microphone=(), geolocation=()"
+			Strict-Transport-Security max-age=31536000
+		}
+		file_server
+	}
+	handle /sw.js {
+		header Cache-Control no-cache
+		header X-Content-Type-Options nosniff
+		file_server
+	}
+	# Named by their content, so kept for good.
+	handle /a/* {
+		header Cache-Control "public, max-age=31536000, immutable"
+		header X-Content-Type-Options nosniff
+		encode zstd gzip
+		file_server
+	}
+	# Kept compressed only (`<name>.br`), sent as they are.
+	handle /z/* {
+		header Cache-Control "public, max-age=31536000, immutable"
+		header X-Content-Type-Options nosniff
+		header Content-Encoding br
+		@wasm path *.wasm
+		header @wasm Content-Type application/wasm
+		@font path *.ttf
+		header @font Content-Type font/ttf
+		@bin path *.bin
+		header @bin Content-Type application/octet-stream
+		rewrite * {path}.br
+		file_server
+	}
+	handle {
+		rewrite /server /
+		reverse_proxy {$QUIET_UPSTREAM:quiet:8787} {
+			header_up -MF-*
+			header_up CF-Connecting-IP {client_ip}
+		}
 	}
 }

@@ -9,20 +9,26 @@
 # again. In a/ the edge serves them itself (_headers). The wasm and the late assets are
 # kept as brotli at its highest level, in z/ (`<name>.br`), which the Worker sends as they
 # are (cloud/web/src/index.ts, compressed()).
-# usage: [FAST=1] web/build-cloud.sh [out dir]
+# usage: [OWN=1] [FAST=1] web/build-cloud.sh [out dir]
+# OWN=1: for a server of one's own, served at its address (docs/selfhost/docker.md, "On the web"): signs in to
+# that server, never to a Quiet account, and has 数据表 (SQLite in wasm; its C takes a clang that knows wasm32,
+# which Apple's doesn't: `brew install llvm`).
 set -e
 here=${0:A:h}; repo=${here:h}
 final=${1:-$repo/cloud/web/public}
 mkdir -p "$final"; final=${final:A}
 # Built beside it and swapped in at the end (a running `wrangler dev` reloads on every change).
 raw=$(mktemp -d "${TMPDIR:-/tmp}/quiet-web-client.XXXXXX"); trap 'rm -rf "$raw"' EXIT
+if [ -n "$OWN" ] && [ -z "$CC_wasm32_unknown_unknown" ] && [ -x /opt/homebrew/opt/llvm/bin/clang ]; then
+  export CC_wasm32_unknown_unknown=/opt/homebrew/opt/llvm/bin/clang AR_wasm32_unknown_unknown=/opt/homebrew/opt/llvm/bin/llvm-ar
+fi
 "$here/build.sh" "$raw"
 ver=$(grep -A1 '^name = "wasm-bindgen"$' "$repo/Cargo.lock" | sed -n 's/version = "\(.*\)"/\1/p')
 wb=${WASM_BINDGEN:-$HOME/.local/wasm-bindgen-$ver/bin/wasm-bindgen}
 cd "$repo"
 profile=${FAST:+release}; profile=${profile:-web}
 # The editor with WebGPU only (Cargo.toml `webgl`): 0.45 MB smaller, for most visitors.
-cargo build --profile $profile --target wasm32-unknown-unknown --bin quiet_md --no-default-features
+cargo build --profile $profile --target wasm32-unknown-unknown --bin quiet_md --no-default-features ${OWN:+--features=fdl_core/web-sqlite}
 "$wb" --target web --no-typescript --out-name quiet_md_webgpu --out-dir "$raw" "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/$profile/quiet_md.wasm"
 if [ -z "$FAST" ] && command -v wasm-opt > /dev/null; then
   wasm-opt -Oz --enable-bulk-memory --enable-simd --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types \
@@ -35,7 +41,7 @@ if [ -z "$FAST" ] && command -v wasm-opt > /dev/null; then
     "$raw/quiet_sync_bg.wasm" -o "$raw/quiet_sync_bg.wasm.opt" && mv "$raw/quiet_sync_bg.wasm.opt" "$raw/quiet_sync_bg.wasm"
 fi
 out="$raw/site"
-python3 "$here/hash-cloud.py" "$raw" "$here" "$out" ${FAST:+--fast}
+python3 "$here/hash-cloud.py" "$raw" "$here" "$out" ${FAST:+--fast} ${OWN:+--own}
 mkdir -p "$final"
 find "$final" -mindepth 1 -maxdepth 1 ! -name .gitignore -exec rm -rf {} +
 mv "$out"/* "$final/"

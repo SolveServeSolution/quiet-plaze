@@ -146,6 +146,15 @@ mod bind {
             match super::core::connect(&self.w.home.data, Arc::new(Xhr { device: String::new() }), link) { Ok(base) => json!({ "base": base }).to_string(), Err(e) => err(&e).to_string() }
         }
 
+        /// Signs in to the server whose site this is with Google's code (JSON, `GoogleCode`): `{}` or `{error}`.
+        /// Over another server's copies, no; over this one's (the session ran out), yes.
+        pub fn sign_in_google(&self, origin: &str, code: &str) -> String {
+            if self.had_account() && self.w.home.base != origin { return json!({ "error": { "kind": "signed_in", "message": "sign out first" } }).to_string() }
+            let Ok(code) = serde_json::from_str(code) else { return json!({ "error": { "kind": "other", "message": "not Google's answer" } }).to_string() };
+            fdl_core::api::util::device::set_device_name(&self.w.device.name);
+            match super::core::sign_in_google(&self.w.home.data, Arc::new(Xhr { device: String::new() }), origin, &code) { Ok(()) => "{}".into(), Err(e) => err(&e).to_string() }
+        }
+
         /// The protocol this engine speaks (`api::PROTOCOL`): the live feed's `?protocol=`, as a
         /// browser's WebSocket can't send the header; a library made plaintext from encrypted needs 4.
         #[wasm_bindgen(getter)]
