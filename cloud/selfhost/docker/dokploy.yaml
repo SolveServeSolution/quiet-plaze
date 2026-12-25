@@ -32,3 +32,8 @@ services:
     expose: ["80"]
 volumes:
   data:
+networks:
+  # A range of its own: a server with many services has none of Docker's left ("all predefined address pools
+  # have been fully subnetted"). If it says the range overlaps another, set QUIET_SUBNET to a free one.
+  default:
+    ipam: { config: [{ subnet: "${QUIET_SUBNET:-10.213.47.0/28}" }] }

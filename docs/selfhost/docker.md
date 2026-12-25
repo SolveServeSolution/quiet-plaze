@@ -32,6 +32,7 @@ Dokploy's proxy already has ports 80 and 443 and gets the certificate, so it use
 4. **Domains**: the same domain, service `quiet-web`, port `80`, HTTPS on with Let's Encrypt. Its DNS must point at the Dokploy server. Never give `quiet-sync` a domain.
 5. **Deploy**. Then connect the first computer as in Set up above.
 
+- **"Pool overlaps with other one on this address space":** set `QUIET_SUBNET` under Environment to a free private range, such as `10.214.80.0/28`. Leave Isolated Deployments off.
 - **Back up:** Volume Backups, service `quiet-sync`, volume `data`, with **Turn off Container** on.
 - **Upgrade:** deploy again after the branch has moved.
 - **A lost key:** set a new `QUIET_KEY` and `RESET_KEY=1` under Environment, deploy, then remove `RESET_KEY` and deploy again.
