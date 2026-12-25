@@ -16,6 +16,7 @@ import type { Env } from "./env";
 import { body, fail, newId, now, sha256hex } from "./http";
 import { clientIp, limitSignIn } from "./limiter";
 import { MIGRATIONS } from "./migrations.gen";
+import { googleOf } from "./team";
 
 export const OWNER = "u_owner";
 /** A key someone typed when deploying is refused below this (they're told why). */
@@ -106,7 +107,7 @@ export async function setKey(env: Env, key: string, by: string) {
 }
 
 /** The one account, made the first time a device pairs. */
-async function owner(env: Env) {
+export async function owner(env: Env) {
   let u = await env.DB.prepare("SELECT id, email, name, picture, plan FROM users WHERE id = ?").bind(OWNER).first<any>();
   if (!u) {
     await env.DB.prepare("INSERT OR IGNORE INTO users (id, email, name, picture, plan, quota_bytes, created_at) VALUES (?, '', 'Quiet', NULL, 'self', ?, ?)").bind(OWNER, quota(env), now()).run();
@@ -162,7 +163,7 @@ export async function rotate(env: Env, base: string): Promise<NewKey> {
 }
 
 export async function info(env: Env): Promise<ServerInfo> {
-  return { version: env.SERVER_VERSION ?? "dev", storage: storage(env), region: env.LOCATION_HINT || "auto", key: (await keyState(env)).state, quota: quota(env) };
+  return { version: env.SERVER_VERSION ?? "dev", storage: storage(env), region: env.LOCATION_HINT || "auto", key: (await keyState(env)).state, quota: quota(env), ...googleOf(env) };
 }
 
 // ---- hourly work without a Cron ----
@@ -245,9 +246,9 @@ function linkPage(req: Request, base: string, key: string, fresh: boolean): Resp
 /** `/`: what this is, and how to connect (setting the server up first, right after a deploy with no key). */
 export async function home(env: Env, base: string, req: Request): Promise<Response> {
   const s = await info(env);
-  const t = (z: string, e: string) => tr(req, z, e);
-  const about = `<h1>${t("Quiet 同步服务器", "Quiet sync server")}</h1><p class="muted">${t("这是你自己的 <a href=\"https://quiet.md\">Quiet</a> 同步服务，在你的 Cloudflare 账号里。笔记通过它在你的设备之间同步，没有账号要登录。", "Your own sync service for <a href=\"https://quiet.md\">Quiet</a>, on your Cloudflare account. Notes sync through here between your devices; there is no account to sign in to.")}</p>`;
-  const details = `<dl><dt>${t("地址", "Address")}</dt><dd><code>${esc(base)}</code></dd><dt>${t("版本", "Version")}</dt><dd>${esc(s.version)}</dd><dt>${t("存储", "Storage")}</dt><dd>${s.storage === "r2" ? "R2" : "Durable Objects"}${t("，上限 ", ", up to ")}${(s.quota / 1024 ** 3).toFixed(0)} GB</dd></dl>`;
+  const t = (z: string, e: string) => tr(req, z, e), docker = env.SERVER_VERSION === "docker";
+  const about = `<h1>${t("Quiet 同步服务器", "Quiet sync server")}</h1><p class="muted">${t("这是你自己的 <a href=\"https://quiet.md\">Quiet</a> 同步服务" + (docker ? "" : "，在你的 Cloudflare 账号里") + "。笔记通过它在你的设备之间同步，没有账号要登录。", "Your own sync service for <a href=\"https://quiet.md\">Quiet</a>" + (docker ? "" : ", on your Cloudflare account") + ". Notes sync through here between your devices; there is no account to sign in to.")}</p>`;
+  const details = `<dl><dt>${t("地址", "Address")}</dt><dd><code>${esc(base)}</code></dd><dt>${t("版本", "Version")}</dt><dd>${esc(s.version)}</dd><dt>${t("存储", "Storage")}</dt><dd>${docker ? t("这台机器", "This machine") : s.storage === "r2" ? "R2" : "Durable Objects"}${t("，上限 ", ", up to ")}${(s.quota / 1024 ** 3).toFixed(0)} GB</dd></dl>`;
   if (s.key === "missing" && claimOpen(env)) return page(req, t("设置 Quiet 同步服务器", "Set up your Quiet sync server"), `${about}
 <p>${t("部署好了，还差一步：生成服务器的钥匙。点下面的按钮，然后在 Quiet 里连接。", "It's deployed; one step left: make the server's key. Click the button, then connect in Quiet.")}</p>
 <form method="post" action="/setup"><button class="btn" type="submit">${t("设置这台服务器", "Set up this server")}</button></form>
@@ -258,7 +259,8 @@ export async function home(env: Env, base: string, req: Request): Promise<Respon
   if (s.key === "weak") return page(req, t("Quiet 同步服务器", "Quiet sync server"), `${about}<p class="bad">${t(`机密 QUIET_KEY 太短，至少要 ${MIN_KEY} 个字符：在 Cloudflare 里改长一点再回来。`, `The secret QUIET_KEY is too short (${MIN_KEY}+ characters): make it longer in Cloudflare, then come back.`)}</p>${details}`);
   return page(req, t("Quiet 同步服务器", "Quiet sync server"), `${about}
 <p><b>${t("连接设备：", "Connect a device:")}</b>${t("在已经连上的设备上点「设置 › 同步 › 添加设备」，扫码或者复制链接。部署时自己设了 QUIET_KEY 的，在下面填它，得到连接链接。", "on a device that's connected, choose Settings › Sync › Add Device and scan its code or copy its link. If you set QUIET_KEY when deploying, enter it below for a connection link.")}</p>${keyForm(req)}${details}
-<p class="muted">${t(`没有已连接的设备、链接也没存？在电脑上的 Quiet 里打开「设置 › 同步 › 自己的服务器」，粘贴这个地址（<code>${esc(base)}</code>），点「用 Cloudflare 找回…」：用部署它的 Cloudflare 账号生成一把新钥匙并连上。也可以在 Cloudflare 里设一个新的 QUIET_KEY，并在 D1 数据库 quiet-sync 上执行 <code>DELETE FROM selfhost WHERE k = 'key_hash'</code>。`, `No device connected and no link kept? In Quiet on a computer, open Settings › Sync › Your own server, paste this address (<code>${esc(base)}</code>) and choose Find with Cloudflare…: a new key is made with the Cloudflare account it runs on, and the computer connects. Or set a new QUIET_KEY in Cloudflare and run <code>DELETE FROM selfhost WHERE k = 'key_hash'</code> on the D1 database quiet-sync.`)}</p>`);
+<p class="muted">${docker ? t("钥匙丢了？在服务器上的 .env 里换一个新的 QUIET_KEY，再运行 <code>RESET_KEY=1 docker compose up -d</code>，等它启动后运行 <code>docker compose up -d</code>。", "Lost the key? On the server, set a new QUIET_KEY in .env and run <code>RESET_KEY=1 docker compose up -d</code>, then <code>docker compose up -d</code> once it is up.")
+    : t(`没有已连接的设备、链接也没存？在电脑上的 Quiet 里打开「设置 › 同步 › 自己的服务器」，粘贴这个地址（<code>${esc(base)}</code>），点「用 Cloudflare 找回…」：用部署它的 Cloudflare 账号生成一把新钥匙并连上。也可以在 Cloudflare 里设一个新的 QUIET_KEY，并在 D1 数据库 quiet-sync 上执行 <code>DELETE FROM selfhost WHERE k = 'key_hash'</code>。`, `No device connected and no link kept? In Quiet on a computer, open Settings › Sync › Your own server, paste this address (<code>${esc(base)}</code>) and choose Find with Cloudflare…: a new key is made with the Cloudflare account it runs on, and the computer connects. Or set a new QUIET_KEY in Cloudflare and run <code>DELETE FROM selfhost WHERE k = 'key_hash'</code> on the D1 database quiet-sync.`)}</p>`);
 }
 
 function keyForm(req: Request): string {
@@ -288,6 +290,12 @@ export async function linkFor(env: Env, base: string, req: Request): Promise<Res
   const k = await keyState(env);
   if (!key || key.length > 200 || !k.hash || !same(await sha256hex(key), k.hash)) return page(req, tr(req, "不对", "Not the key"), `<h1>${tr(req, "不是这台服务器的钥匙", "That isn't this server's key")}</h1><p><a href="/">${tr(req, "返回", "Back")}</a></p>`, 401);
   return linkPage(req, base, key, false);
+}
+
+/** `/signed-in`: where the browser ends up after Google's page (the app has its answer already). */
+export function signedInPage(req: Request): Response {
+  const done = tr(req, "登录完成", "You're signed in");
+  return page(req, done, `<h1>${done}</h1><p class="muted">${tr(req, "可以关掉这个页面，回到 Quiet 了。", "You can close this page and go back to Quiet.")}</p>`);
 }
 
 /** `/pair#…`: someone opened a pairing link in a browser; the part after # never reaches here. */

@@ -20,6 +20,7 @@ import * as ops from "./ops";
 import { zoneOf, type Zone } from "./zip";
 import { withObjects } from "./blobs";
 import * as self from "./selfhost";
+import * as team from "./team";
 
 export { Account } from "./account";
 export { Blobs } from "./blobs";
@@ -96,29 +97,36 @@ function hardened(r: Response): Response {
  * status; then the service's routes as they are, minus the account's sign-ins and deleting it.
  */
 async function selfRoute(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-  const url = new URL(req.url), base = url.origin, m = req.method, path = url.pathname.replace(/\/+$/, "") || "/";
+  const url = new URL(req.url), base = env.PUBLIC_URL || url.origin, m = req.method, path = url.pathname.replace(/\/+$/, "") || "/";
   env.PUBLIC_API ||= base;
   if (m === "GET" && path === "/") return self.home(env, base, req);
   if (m === "GET" && path === "/pair") return self.pairPage(req);
+  if (m === "GET" && path === "/signed-in") return self.signedInPage(req);
   if (m === "POST" && path === "/setup") return self.claim(env, base, req);
   if (m === "POST" && path === "/link") return self.linkFor(env, base, req);
   if (m === "GET" && path === "/v1/status") return json({ ...ops.status(env), mode: "selfhost", server: await self.info(env) });
-  if (path === "/v1/auth/google" || path === "/v1/auth/apple" || path.startsWith("/v1/auth/email/") || path.startsWith("/v1/me/sign-ins")) fail("not_found", "this server has no accounts: connect with its key (POST /v1/auth/pair)");
-  if (m === "DELETE" && path === "/v1/me") fail("forbidden", "a server of your own has no account to delete; remove the Worker in Cloudflare instead");
   const protocol = Number(req.headers.get(P.headers.protocol) ?? (req.headers.get("Upgrade")?.toLowerCase() === "websocket" ? url.searchParams.get("protocol") : null));
-  if (m === "POST" && path === "/v1/auth/pair") {
-    if (!(protocol >= 1)) fail("upgrade_required", "update Quiet to keep syncing");
-    return json(await self.pair(env, req));
-  }
-  if (m === "POST" && (path === "/v1/pair" || path === "/v1/selfhost/key")) {
-    if (!(protocol >= 1)) fail("upgrade_required", "update Quiet to keep syncing");
-    const who = await authenticate(env, req, ctx);
-    return json(path === "/v1/pair" ? await self.pairCode(env, base, who.session) : await self.rotate(env, base));
-  }
-  return route(req, env, ctx);
+  if (path.startsWith("/v1/") && !(protocol >= 1) && !(m === "GET" && path.startsWith("/v1/exports/"))) fail("upgrade_required", "update Quiet to keep syncing");
+  if (m === "POST" && path === "/v1/auth/google") return json(await team.signIn(env, req));
+  if (path === "/v1/auth/apple" || path.startsWith("/v1/auth/email/") || path.startsWith("/v1/me/sign-ins")) fail("not_found", "this server has no accounts: connect with its key (POST /v1/auth/pair)");
+  if (m === "DELETE" && path === "/v1/me") fail("forbidden", "a server of your own has no account to delete; remove the Worker in Cloudflare instead");
+  if (m === "POST" && path === "/v1/auth/pair") return json(await self.pair(env, req));
+  if (!path.startsWith("/v1/") || path.startsWith("/v1/exports/")) return route(req, env, ctx);
+  // Who asks decides which routes there are at all: a member (team.ts) never reaches the owner's.
+  return route(req, env, ctx, async (who) => {
+    const parts = path.slice(1).split("/");
+    if (who.user !== self.OWNER) return team.memberRoute(req, env, who, parts, {
+      library: (as, id, rest) => inLibrary(req, env, ctx, as, id, rest, url, protocol, protocol >= 3),
+      objects: (as, p) => objects(req, env, as, env.ACCOUNT.get(env.ACCOUNT.idFromName(as.user)), p),
+    });
+    if (m === "POST" && path === "/v1/pair") return json(await self.pairCode(env, base, who.session));
+    if (m === "POST" && path === "/v1/selfhost/key") return json(await self.rotate(env, base));
+    return parts[1] === "workspaces" ? team.ownerRoute(req, env, parts) : null;
+  });
 }
 
-async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+/** `first`: a self-hosted server's say, once it is known who asks: its answer, or null for the service's own routes. */
+async function route(req: Request, env: Env, ctx: ExecutionContext, first?: (who: Who) => Promise<Response | null>): Promise<Response> {
   const url = new URL(req.url);
   const parts = url.pathname.split("/").filter(Boolean);
   const m = req.method;
@@ -144,6 +152,8 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
 
   // An app that encrypts (0.2.7–0.2.13) is kept on its session as 3: the account's libraries stay encrypted while one syncs it (ops.oldApps).
   const who = await authenticate(env, req, ctx, protocol >= 4 ? protocol : seals ? 3 : protocol);
+  const own = await first?.(who);
+  if (own) return own;
   const account = env.ACCOUNT.get(env.ACCOUNT.idFromName(who.user));
   if (!(await account.take("requests", 1, P.requests_per_minute, 60_000))) fail("rate_limited", "too many requests", { retry_after: 10 });
 
@@ -210,17 +220,20 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
     if (is("DELETE", "v1", "keys", "pair", "*")) { await account.closePair(parts[3], ops.sessionId(who.session)); return json({}); }
   }
 
-  if (is("POST", "v1", "objects", "missing")) {
-    const b = await body<Shas>(req);
-    const shas = checkShas(b.shas);
-    return json({ missing: await account.missing(shas) });
-  }
-  if (is("POST", "v1", "objects", "upload")) return upload(req, env, who, account);
-  if (is("POST", "v1", "objects", "batch")) return batch(env, who, account, checkShas((await body<Shas>(req)).shas));
-  if (is("PUT", "v1", "objects", "*")) return putObject(req, env, who, account, parts[2]);
-  if (is("GET", "v1", "objects", "*")) return getObject(req, env, who, account, parts[2]);
+  if (parts[0] === "v1" && parts[1] === "objects") return objects(req, env, who, account, parts);
 
   return fail("not_found", `no route ${m} ${url.pathname}`);
+}
+
+/** `/v1/objects/…`: contents by their hash, in `who.user`'s storage. */
+async function objects(req: Request, env: Env, who: Who, account: AccountStub, parts: string[]): Promise<Response> {
+  const m = req.method, sha = parts.length === 3 ? parts[2] : "";
+  if (m === "POST" && sha === "missing") return json({ missing: await account.missing(checkShas((await body<Shas>(req)).shas)) });
+  if (m === "POST" && sha === "upload") return upload(req, env, who, account);
+  if (m === "POST" && sha === "batch") return batch(env, who, account, checkShas((await body<Shas>(req)).shas));
+  if (m === "PUT" && sha) return putObject(req, env, who, account, sha);
+  if (m === "GET" && sha) return getObject(req, env, who, account, sha);
+  return fail("not_found", `no route ${m} /${parts.join("/")}`);
 }
 
 /** A body some callers leave out (older apps' 清除历史版本): empty is `{}`. */

@@ -24,6 +24,7 @@
     "unauthorized": 401,
     "forbidden": 403,
     "closed_beta": 403,
+    "owner_only": 403,
     "not_found": 404,
     "head_moved": 409,
     "missing_objects": 409,

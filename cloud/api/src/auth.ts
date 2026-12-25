@@ -30,12 +30,13 @@ export const LIFETIME: Record<string, number> = { app: 365 * DAY, cli: 90 * DAY,
 /** `web`: the request came with app.quiet.md's cookie, not a bearer token. */
 export interface Who { user: string; session: string; device: string; device_name: string; web: boolean }
 
-interface Identity { subject: string; email: string; name: string; picture: string | null; quota?: number }
+/** `hd`: the Google Workspace domain that manages the account, Google's word for it (an address alone doesn't say so). */
+interface Identity { subject: string; email: string; name: string; picture: string | null; quota?: number; hd?: string }
 
 async function google(env: Env, token: string, nonce?: string): Promise<Identity> {
   if (env.DEV_AUTH === "1" && env.ENVIRONMENT === "dev" && token.startsWith("dev:")) {
     const email = token.slice(4);
-    return { subject: `dev-${email}`, email, name: email.split("@")[0], picture: null };
+    return { subject: `dev-${email}`, email, name: email.split("@")[0], picture: null, hd: email.split("@")[1] };
   }
   const secret = env.TEST_AUTH_SECRET;
   // Only where named: an environment without ENVIRONMENT set, or with a typo in it, never takes it.
@@ -52,7 +53,7 @@ async function google(env: Env, token: string, nonce?: string): Promise<Identity
     const { payload: p } = await jwtVerify(token, googleKeys, { issuer: ["https://accounts.google.com", "accounts.google.com"], audience });
     if (p.email_verified !== true || typeof p.email !== "string" || typeof p.sub !== "string") fail("unauthorized", "the Google account's email isn't verified");
     if (nonce !== undefined && p.nonce !== nonce) fail("unauthorized", "the Google sign-in doesn't match this request");
-    return { subject: p.sub!, email: p.email as string, name: typeof p.name === "string" ? p.name : "", picture: typeof p.picture === "string" ? p.picture : null };
+    return { subject: p.sub!, email: p.email as string, name: typeof p.name === "string" ? p.name : "", picture: typeof p.picture === "string" ? p.picture : null, ...(typeof p.hd === "string" ? { hd: p.hd } : {}) };
   } catch (e) {
     if (e instanceof ApiError) throw e;
     return fail("unauthorized", "the Google sign-in couldn't be verified");
@@ -105,6 +106,20 @@ async function tradeCode(env: Env, b: Partial<GoogleCode>): Promise<{ id_token: 
   const tok = (await r.json().catch(() => ({}))) as { id_token?: unknown; error?: unknown };
   if (!r.ok || typeof tok.id_token !== "string") return fail("unauthorized", `Google refused the sign-in: ${typeof tok.error === "string" ? tok.error : r.status}`);
   return { id_token: tok.id_token as string, nonce };
+}
+
+/**
+ * A self-hosted server's sign-in (team.ts), by the app's code only: `admit` says who the person is here, or refuses.
+ * An owner gets a session of `OWNER`'s; anyone else an account of their own, which holds nothing.
+ */
+export async function signInTeam(env: Env, req: Request, admit: (id: { email: string; hd?: string }) => { id: string; email: string; name: string; picture: null; plan: string } | null): Promise<SignedIn> {
+  const ip = clientIp(req);
+  await limitSignIn(env, ip);
+  const b = await body<GoogleSignIn & Partial<GoogleCode>>(req), app = req.headers.get(P.headers.app) ?? "";
+  const t = await tradeCode(env, b);
+  const id = await google(env, t.id_token, t.nonce);
+  const as = admit(id);
+  return as ? newSession(env, as, b, app, ip, " google") : open(env, "google", { ...id, join: false }, b, app, ip);
 }
 
 /** Finds or makes the account behind a Google id_token and opens a session of the platform's kind. */
@@ -185,7 +200,7 @@ async function open(env: Env, provider: Provider, id: Identity & { join?: boolea
     // Apple shares the email only the first time the app is authorized: without it (an account deleted here meanwhile) there is nothing to make one with.
     if (!id.email) fail("bad_request", "Apple didn't share an email: remove Quiet under Settings › Apple Account › Sign in with Apple, then sign in again");
     // The closed beta: a new account only for someone on the list (existing ones keep working).
-    if (env.SIGNUP !== "open" && !(await invited(env, id.email))) fail("closed_beta", CLOSED_BETA);
+    if (env.SIGNUP !== "open" && env.MODE !== "selfhost" && !(await invited(env, id.email))) fail("closed_beta", CLOSED_BETA);
     const uid = newId("u_");
     const quota = id.quota ?? P.quota_bytes;
     if (quota !== P.quota_bytes) await env.ACCOUNT.get(env.ACCOUNT.idFromName(uid)).setQuota(quota);
@@ -201,6 +216,9 @@ async function open(env: Env, provider: Provider, id: Identity & { join?: boolea
   }
   return newSession(env, row, b, appVersion, ip, provider === "google" ? "" : ` ${provider}`);
 }
+
+/** A member of a self-hosted server signs in with Google again this often, so one the company let go doesn't stay (team.ts). */
+export const MEMBER_DAYS = 30;
 
 /** A new session for `row` (an account), of the platform's kind; `how` goes after the kind in the audit log. */
 export async function newSession(env: Env, row: { id: string; email: string; name: string; picture: string | null; plan?: string }, b: { device_id?: unknown; device_name?: unknown; platform?: unknown }, appVersion: string, ip: string | null, how: string): Promise<SignedIn> {
@@ -360,9 +378,10 @@ export async function authenticate(env: Env, req: Request, ctx: ExecutionContext
   const token = bearer ?? web;
   if (!token) return fail("unauthorized", "sign in");
   const hash = await sha256hex(token);
-  const s = await env.DB.prepare("SELECT s.user_id, s.kind, s.device_id, s.device_name, s.last_seen, s.expires_at, s.revoked_at, s.protocol, u.deleted_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?").bind(hash).first<any>();
+  const s = await env.DB.prepare("SELECT s.user_id, s.kind, s.device_id, s.device_name, s.created_at, s.last_seen, s.expires_at, s.revoked_at, s.protocol, u.deleted_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?").bind(hash).first<any>();
   const t = now();
   if (!s || s.revoked_at || s.deleted_at || s.expires_at < t || (web && s.kind !== "web")) return fail("unauthorized", "the sign-in ran out; sign in again");
+  if (env.MODE === "selfhost" && s.user_id !== "u_owner" && t - s.created_at > MEMBER_DAYS * DAY) return fail("unauthorized", "the sign-in ran out; sign in again");
   const proto = protocol || s.protocol || 0;
   if (t - s.last_seen > SEEN_EVERY || proto !== (s.protocol ?? 0)) {
     ctx.waitUntil(env.DB.prepare("UPDATE sessions SET last_seen = ?, expires_at = ?, protocol = ? WHERE token_hash = ?").bind(t, t + LIFETIME[s.kind as string], proto, hash).run());

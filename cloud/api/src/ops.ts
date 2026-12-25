@@ -22,6 +22,7 @@ export function library(r: any): LibraryBody {
   const out: LibraryBody = { id: r.id, name: r.name, format: r.format, head: r.head ?? null, created: r.created_at, updated: r.updated_at, bytes: r.bytes ?? 0, files: r.files ?? 0 };
   // Only for an encrypted library: a plaintext one reads as before.
   if (r.enc && r.enc !== "none") Object.assign(out, { enc: r.enc, meta: r.meta ?? null, plaintext_purged: r.plaintext_purged_at ?? null });
+  if (r.workspace_id) out.workspace = r.workspace_id;
   return out;
 }
 
@@ -237,7 +238,7 @@ export async function revokeDevice(env: Env, user: string, device: string, curre
 }
 
 /** Closes the live feeds those sessions have open, in each of the account's libraries. */
-async function closeFeeds(env: Env, user: string, ids: string[]) {
+export async function closeFeeds(env: Env, user: string, ids: string[]) {
   if (!ids.length) return;
   const libs = (await env.DB.prepare("SELECT id FROM libraries WHERE user_id = ? AND deleted_at IS NULL").bind(user).all<{ id: string }>()).results;
   await Promise.all(libs.map((l) => env.LIBRARY.get(env.LIBRARY.idFromName(l.id)).signedOut(ids).catch(() => {})));

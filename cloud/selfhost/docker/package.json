@@ -1,0 +1,9 @@
+{
+  "name": "quiet-sync-docker",
+  "private": true,
+  "type": "module",
+  "description": "Quiet's sync server on a machine of your own",
+  "dependencies": {
+    "miniflare": "4.20260730.0"
+  }
+}

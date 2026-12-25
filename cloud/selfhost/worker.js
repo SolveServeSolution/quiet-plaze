@@ -33,6 +33,7 @@ var protocol_default = {
     unauthorized: 401,
     forbidden: 403,
     closed_beta: 403,
+    owner_only: 403,
     not_found: 404,
     head_moved: 409,
     missing_objects: 409,
@@ -57,8 +58,8 @@ var LINK_HAS_ONE = "this account already signs in with another account of that k
 var OLD_APPS = "an older Quiet that encrypts still syncs this account";
 var CAPS_CHANGES = "changes";
 var CAPS_PEERS = "peers";
-function encodeFramed(head, objects) {
-  const h = new TextEncoder().encode(JSON.stringify(head) + "\n"), b = encodeBatch(objects);
+function encodeFramed(head, objects2) {
+  const h = new TextEncoder().encode(JSON.stringify(head) + "\n"), b = encodeBatch(objects2);
   const out = new Uint8Array(h.length + b.length);
   out.set(h);
   out.set(b, h.length);
@@ -77,9 +78,9 @@ function decodeFramed(b) {
   return [head, decodeBatch(b.subarray(nl + 1))];
 }
 __name(decodeFramed, "decodeFramed");
-function encodeBatch(objects) {
+function encodeBatch(objects2) {
   const enc3 = new TextEncoder();
-  const parts = objects.flatMap(([sha, kind, b]) => [enc3.encode(`${sha} ${kind} ${b.length}
+  const parts = objects2.flatMap(([sha, kind, b]) => [enc3.encode(`${sha} ${kind} ${b.length}
 `), b]);
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
   let at = 0;
@@ -2514,7 +2515,7 @@ var LIFETIME = { app: 365 * DAY, cli: 90 * DAY, web: 30 * DAY };
 async function google(env, token, nonce) {
   if (env.DEV_AUTH === "1" && env.ENVIRONMENT === "dev" && token.startsWith("dev:")) {
     const email = token.slice(4);
-    return { subject: `dev-${email}`, email, name: email.split("@")[0], picture: null };
+    return { subject: `dev-${email}`, email, name: email.split("@")[0], picture: null, hd: email.split("@")[1] };
   }
   const secret2 = env.TEST_AUTH_SECRET;
   if (secret2 && secret2.length >= 32 && TEST_ENVIRONMENTS.has(env.ENVIRONMENT) && token.startsWith("test:")) {
@@ -2529,7 +2530,7 @@ async function google(env, token, nonce) {
     const { payload: p } = await jwtVerify(token, googleKeys, { issuer: ["https://accounts.google.com", "accounts.google.com"], audience });
     if (p.email_verified !== true || typeof p.email !== "string" || typeof p.sub !== "string") fail("unauthorized", "the Google account's email isn't verified");
     if (nonce !== void 0 && p.nonce !== nonce) fail("unauthorized", "the Google sign-in doesn't match this request");
-    return { subject: p.sub, email: p.email, name: typeof p.name === "string" ? p.name : "", picture: typeof p.picture === "string" ? p.picture : null };
+    return { subject: p.sub, email: p.email, name: typeof p.name === "string" ? p.name : "", picture: typeof p.picture === "string" ? p.picture : null, ...typeof p.hd === "string" ? { hd: p.hd } : {} };
   } catch (e) {
     if (e instanceof ApiError) throw e;
     return fail("unauthorized", "the Google sign-in couldn't be verified");
@@ -2574,6 +2575,16 @@ async function tradeCode(env, b) {
   return { id_token: tok.id_token, nonce };
 }
 __name(tradeCode, "tradeCode");
+async function signInTeam(env, req, admit) {
+  const ip = clientIp(req);
+  await limitSignIn(env, ip);
+  const b = await body(req), app = req.headers.get(P.headers.app) ?? "";
+  const t = await tradeCode(env, b);
+  const id = await google(env, t.id_token, t.nonce);
+  const as = admit(id);
+  return as ? newSession(env, as, b, app, ip, " google") : open(env, "google", { ...id, join: false }, b, app, ip);
+}
+__name(signInTeam, "signInTeam");
 async function signInWith(env, b, appVersion, nonce, ip = null) {
   return open(env, "google", { ...await google(env, b.id_token ?? "", nonce), join: true }, b, appVersion, ip);
 }
@@ -2633,7 +2644,7 @@ async function open(env, provider, id, b, appVersion, ip) {
   }
   if (!row) {
     if (!id.email) fail("bad_request", "Apple didn't share an email: remove Quiet under Settings \u203A Apple Account \u203A Sign in with Apple, then sign in again");
-    if (env.SIGNUP !== "open" && !await invited(env, id.email)) fail("closed_beta", CLOSED_BETA);
+    if (env.SIGNUP !== "open" && env.MODE !== "selfhost" && !await invited(env, id.email)) fail("closed_beta", CLOSED_BETA);
     const uid = newId("u_");
     const quota2 = id.quota ?? P.quota_bytes;
     if (quota2 !== P.quota_bytes) await env.ACCOUNT.get(env.ACCOUNT.idFromName(uid)).setQuota(quota2);
@@ -2649,6 +2660,7 @@ async function open(env, provider, id, b, appVersion, ip) {
   return newSession(env, row, b, appVersion, ip, provider === "google" ? "" : ` ${provider}`);
 }
 __name(open, "open");
+var MEMBER_DAYS = 30;
 async function newSession(env, row, b, appVersion, ip, how) {
   const t = now();
   const kind = b.platform === "cli" ? "cli" : b.platform === "web" ? "web" : "app";
@@ -2670,21 +2682,21 @@ __name(signInsOf, "signInsOf");
 async function link(env, user, b, nonce) {
   if (!PROVIDERS.includes(b?.provider)) fail("bad_request", "provider");
   const provider = b.provider;
-  let subject2, address, appleId = null;
+  let subject2, address2, appleId = null;
   if (b.provider === "google") {
     if (typeof b.id_token === "string" && b.id_token) {
-      ({ subject: subject2, email: address } = await google(env, b.id_token, nonce ?? (typeof b.nonce === "string" ? b.nonce : void 0)));
+      ({ subject: subject2, email: address2 } = await google(env, b.id_token, nonce ?? (typeof b.nonce === "string" ? b.nonce : void 0)));
     } else {
       if (b.code === void 0) fail("bad_request", "id_token");
       const t2 = await tradeCode(env, b);
-      ({ subject: subject2, email: address } = await google(env, t2.id_token, t2.nonce));
+      ({ subject: subject2, email: address2 } = await google(env, t2.id_token, t2.nonce));
     }
   } else if (b.provider === "email") {
-    subject2 = address = normalize(b.email);
-    await check(env, address, b.code);
+    subject2 = address2 = normalize(b.email);
+    await check(env, address2, b.code);
   } else {
     appleId = await apple(env, b);
-    ({ subject: subject2, email: address } = appleId);
+    ({ subject: subject2, email: address2 } = appleId);
   }
   const t = now();
   const owner2 = await env.DB.prepare("SELECT user_id FROM identities WHERE provider = ? AND subject = ?").bind(provider, subject2).first();
@@ -2706,7 +2718,7 @@ async function link(env, user, b, nonce) {
         env.DB.prepare("UPDATE users SET deleted_at = ? WHERE id = ?").bind(t, other)
       ]);
     } else {
-      await env.DB.prepare("INSERT INTO identities (provider, subject, user_id, email, created_at) VALUES (?, ?, ?, ?, ?)").bind(provider, subject2, user, address, t).run();
+      await env.DB.prepare("INSERT INTO identities (provider, subject, user_id, email, created_at) VALUES (?, ?, ?, ?, ?)").bind(provider, subject2, user, address2, t).run();
     }
     await env.DB.prepare("INSERT INTO audit (user_id, kind, detail, ip_hash, time) VALUES (?, 'link', ?, NULL, ?)").bind(user, owner2 ? `${provider} (from an empty account)` : provider, t).run();
   }
@@ -2764,9 +2776,10 @@ async function authenticate(env, req, ctx, protocol = 0) {
   const token = bearer ?? web;
   if (!token) return fail("unauthorized", "sign in");
   const hash = await sha256hex(token);
-  const s = await env.DB.prepare("SELECT s.user_id, s.kind, s.device_id, s.device_name, s.last_seen, s.expires_at, s.revoked_at, s.protocol, u.deleted_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?").bind(hash).first();
+  const s = await env.DB.prepare("SELECT s.user_id, s.kind, s.device_id, s.device_name, s.created_at, s.last_seen, s.expires_at, s.revoked_at, s.protocol, u.deleted_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?").bind(hash).first();
   const t = now();
   if (!s || s.revoked_at || s.deleted_at || s.expires_at < t || web && s.kind !== "web") return fail("unauthorized", "the sign-in ran out; sign in again");
+  if (env.MODE === "selfhost" && s.user_id !== "u_owner" && t - s.created_at > MEMBER_DAYS * DAY) return fail("unauthorized", "the sign-in ran out; sign in again");
   const proto = protocol || s.protocol || 0;
   if (t - s.last_seen > SEEN_EVERY || proto !== (s.protocol ?? 0)) {
     ctx.waitUntil(env.DB.prepare("UPDATE sessions SET last_seen = ?, expires_at = ?, protocol = ? WHERE token_hash = ?").bind(t, t + LIFETIME[s.kind], proto, hash).run());
@@ -3133,9 +3146,9 @@ function doBucket(ns, hint) {
     async list(o) {
       const limit = Math.min(1e3, o?.limit ?? 1e3);
       const rows = await at().list(o?.prefix ?? "", o?.cursor ?? "", limit + 1);
-      const objects = rows.slice(0, limit).map((r) => ({ key: r.key, size: r.size, uploaded: new Date(r.uploaded) }));
+      const objects2 = rows.slice(0, limit).map((r) => ({ key: r.key, size: r.size, uploaded: new Date(r.uploaded) }));
       const truncated = rows.length > limit;
-      return { objects, truncated, cursor: truncated ? objects[objects.length - 1].key : void 0, delimitedPrefixes: [] };
+      return { objects: objects2, truncated, cursor: truncated ? objects2[objects2.length - 1].key : void 0, delimitedPrefixes: [] };
     },
     async createMultipartUpload(key) {
       const s = at();
@@ -3220,253 +3233,12 @@ CREATE TABLE allowlist (
   {
     "name": "0009_session_protocol.sql",
     "sql": "-- End-to-end encryption removed (docs/design/cloud-e2ee-removal.md): the protocol each session last spoke,\n-- so a library is made plaintext only once no app that encrypts (0.2.7\u20130.2.13, protocol 3 here) still syncs\n-- the account. 0: not seen since this column came; its app_version says.\nALTER TABLE sessions ADD COLUMN protocol INTEGER NOT NULL DEFAULT 0;\n"
+  },
+  {
+    "name": "0010_workspaces.sql",
+    "sql": "-- Shared workspaces on a self-hosted server (docs/design/cloud-teams.md): its owner's folders, and who else\n-- may open them. Every folder stays u_owner's; a member is an address at the company's Google domain.\n-- Empty on Quiet's own service, which has no route to them.\nCREATE TABLE IF NOT EXISTS workspaces (\n  id TEXT PRIMARY KEY,\n  name TEXT NOT NULL,\n  created_at INTEGER NOT NULL,\n  updated_at INTEGER NOT NULL\n);\nCREATE TABLE IF NOT EXISTS workspace_members (\n  workspace_id TEXT NOT NULL REFERENCES workspaces(id),\n  email TEXT NOT NULL,             -- lower case; there before the person first signs in\n  added_at INTEGER NOT NULL,\n  PRIMARY KEY (workspace_id, email)\n);\nCREATE INDEX IF NOT EXISTS workspace_members_email ON workspace_members(email);\nALTER TABLE libraries ADD COLUMN workspace_id TEXT;\n"
   }
 ];
-
-// src/selfhost.ts
-var OWNER = "u_owner";
-var MIN_KEY = 16;
-var PAIR_MINUTES = 10;
-var DEFAULT_QUOTA = { do: 4 * 1024 ** 3, r2: 9 * 1024 ** 3 };
-var selfhost = /* @__PURE__ */ __name((env) => env.MODE === "selfhost", "selfhost");
-var newKey = /* @__PURE__ */ __name(() => `qk_${newId("")}${newId("")}`.slice(0, 55), "newKey");
-var migrated = null;
-function migrate(env) {
-  migrated ??= run(env).catch((e) => {
-    migrated = null;
-    throw e;
-  });
-  return migrated;
-}
-__name(migrate, "migrate");
-function statements(sql) {
-  return sql.split("\n").map((l) => l.replace(/--.*$/, "")).join("\n").split(/;\s*(?:\n|$)/).map((s) => s.trim()).filter(Boolean);
-}
-__name(statements, "statements");
-async function applied(env) {
-  const read = /* @__PURE__ */ __name(async () => new Set((await env.DB.prepare("SELECT name FROM d1_migrations").all()).results.map((r) => r.name)), "read");
-  try {
-    return await read();
-  } catch {
-    await env.DB.prepare("CREATE TABLE IF NOT EXISTS d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)").run();
-    return read();
-  }
-}
-__name(applied, "applied");
-async function run(env) {
-  for (let tries = 0; ; tries++) {
-    const done = await applied(env);
-    const todo = MIGRATIONS.filter((m) => !done.has(m.name));
-    if (!todo.length) return;
-    try {
-      for (const m of todo) await env.DB.batch([...statements(m.sql).map((s) => env.DB.prepare(s)), env.DB.prepare("INSERT INTO d1_migrations (name) VALUES (?)").bind(m.name)]);
-      return;
-    } catch (e) {
-      if (tries >= 2) throw e;
-    }
-  }
-}
-__name(run, "run");
-async function setting(env, k) {
-  return (await env.DB.prepare("SELECT v FROM selfhost WHERE k = ?").bind(k).first())?.v ?? null;
-}
-__name(setting, "setting");
-async function keyState(env) {
-  const hash = await setting(env, "key_hash").catch((e) => {
-    if (/no such table/i.test(String(e))) return null;
-    throw e;
-  });
-  if (hash) return { hash, state: "set" };
-  const k = env.QUIET_KEY?.trim();
-  if (!k) return { hash: null, state: "missing" };
-  if (k.length < MIN_KEY) return { hash: null, state: "weak" };
-  return { hash: await sha256hex(k), state: "set" };
-}
-__name(keyState, "keyState");
-function same(a, b) {
-  if (a.length !== b.length) return false;
-  let d = 0;
-  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return d === 0;
-}
-__name(same, "same");
-async function setKey(env, key, by) {
-  const t = now();
-  await env.DB.batch([
-    env.DB.prepare("INSERT OR REPLACE INTO selfhost (k, v) VALUES ('key_hash', ?)").bind(await sha256hex(key)),
-    env.DB.prepare("INSERT OR REPLACE INTO selfhost (k, v) VALUES ('key_set_at', ?)").bind(String(t)),
-    env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'key', ?, ?)").bind(OWNER, by, t)
-  ]);
-}
-__name(setKey, "setKey");
-async function owner(env) {
-  let u = await env.DB.prepare("SELECT id, email, name, picture, plan FROM users WHERE id = ?").bind(OWNER).first();
-  if (!u) {
-    await env.DB.prepare("INSERT OR IGNORE INTO users (id, email, name, picture, plan, quota_bytes, created_at) VALUES (?, '', 'Quiet', NULL, 'self', ?, ?)").bind(OWNER, quota(env), now()).run();
-    u = await env.DB.prepare("SELECT id, email, name, picture, plan FROM users WHERE id = ?").bind(OWNER).first();
-  }
-  return u;
-}
-__name(owner, "owner");
-function storage(env) {
-  return !env.OBJECTS || isDoBucket(env.OBJECTS) ? "do" : "r2";
-}
-__name(storage, "storage");
-function quota(env) {
-  const q = Number(env.QUOTA_BYTES);
-  return Number.isSafeInteger(q) && q > 0 ? q : DEFAULT_QUOTA[storage(env)];
-}
-__name(quota, "quota");
-async function pair(env, req) {
-  const ip = clientIp(req);
-  await limitSignIn(env, ip);
-  const b = await body(req);
-  const secret2 = typeof b?.secret === "string" ? b.secret.trim() : "";
-  if (!secret2 || secret2.length > 200) fail("bad_request", "secret");
-  const app = req.headers.get(P.headers.app) ?? "";
-  if (secret2.startsWith("qp_")) {
-    const hash = await sha256hex(secret2), t = now();
-    const r = await env.DB.prepare("UPDATE pair_codes SET used_at = ? WHERE hash = ? AND used_at IS NULL AND expires_at > ?").bind(t, hash, t).run();
-    if (r.meta.changes !== 1) fail("unauthorized", "this pairing code was used already or has expired; make a new one on a device that's connected");
-    return newSession(env, await owner(env), b, app, ip, " pair");
-  }
-  const k = await keyState(env);
-  if (k.state === "weak") fail("forbidden", `the server's key (QUIET_KEY) is shorter than ${MIN_KEY} characters; set a longer one in Cloudflare and try again`);
-  if (!k.hash) fail("forbidden", "the server has no key yet: set QUIET_KEY in Cloudflare (Workers \u203A quiet-sync \u203A Settings \u203A Variables and Secrets)");
-  if (!same(await sha256hex(secret2), k.hash)) fail("unauthorized", "that isn't this server's key");
-  return newSession(env, await owner(env), b, app, ip, " key");
-}
-__name(pair, "pair");
-async function pairCode(env, base, session) {
-  const code = `qp_${newId("")}`, t = now(), expires = t + PAIR_MINUTES * 6e4;
-  await env.DB.batch([
-    env.DB.prepare("DELETE FROM pair_codes WHERE expires_at < ?").bind(t - 864e5),
-    env.DB.prepare("INSERT INTO pair_codes (hash, created_at, expires_at, by_session) VALUES (?, ?, ?, ?)").bind(await sha256hex(code), t, expires, session.slice(0, 16))
-  ]);
-  return { code, link: `${base}/pair#${code}`, expires };
-}
-__name(pairCode, "pairCode");
-async function rotate(env, base) {
-  const key = newKey();
-  await setKey(env, key, "rotated");
-  return { key, link: `${base}/pair#${key}` };
-}
-__name(rotate, "rotate");
-async function info(env) {
-  return { version: env.SERVER_VERSION ?? "dev", storage: storage(env), region: env.LOCATION_HINT || "auto", key: (await keyState(env)).state, quota: quota(env) };
-}
-__name(info, "info");
-var lastDue = 0;
-function lazyDue(env, ctx, due2) {
-  const t = now();
-  if (t - lastDue < 36e5) return;
-  lastDue = t;
-  ctx.waitUntil(due2(env).catch((e) => console.error("due", e)));
-}
-__name(lazyDue, "lazyDue");
-function allowedOrigin(env, req) {
-  const o = req.headers.get("Origin");
-  if (!o) return null;
-  const list = (env.ALLOWED_ORIGINS ?? "https://app.quiet.md").split(",").map((s) => s.trim().replace(/\/$/, "")).filter(Boolean);
-  return list.includes(o) ? o : null;
-}
-__name(allowedOrigin, "allowedOrigin");
-var CORS_HEADERS = "Authorization, Content-Type, Quiet-Protocol, Quiet-App, Quiet-Object, Quiet-Device";
-function preflight(env, req) {
-  const o = allowedOrigin(env, req);
-  if (!o) return new Response(null, { status: 403 });
-  return new Response(null, { status: 204, headers: { "Access-Control-Allow-Origin": o, "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE", "Access-Control-Allow-Headers": CORS_HEADERS, "Access-Control-Max-Age": "86400", Vary: "Origin" } });
-}
-__name(preflight, "preflight");
-function withCors(env, req, r) {
-  const o = allowedOrigin(env, req);
-  if (!o || r.status === 101) return r;
-  const h = new Headers(r.headers);
-  h.set("Access-Control-Allow-Origin", o);
-  h.set("Access-Control-Expose-Headers", "Quiet-Object, Retry-After");
-  h.append("Vary", "Origin");
-  return new Response(r.body, { status: r.status, statusText: r.statusText, headers: h });
-}
-__name(withCors, "withCors");
-var esc = /* @__PURE__ */ __name((s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`), "esc");
-var zh = /* @__PURE__ */ __name((req) => /^zh/i.test((req.headers.get("Accept-Language") ?? "").trim()), "zh");
-var tr = /* @__PURE__ */ __name((req, z, e) => zh(req) ? z : e, "tr");
-function page(req, title, inner, status2 = 200, script = "") {
-  const nonce = script ? crypto.randomUUID().replace(/-/g, "") : "";
-  const html2 = `<!doctype html><html lang="${zh(req) ? "zh-CN" : "en"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>
-<style>body{font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",system-ui,sans-serif;max-width:560px;margin:56px auto;padding:0 20px;color:#1f2329;background:#fff}h1{font-size:22px;margin:0 0 6px}p{margin:10px 0}.muted{color:#646a73}code{font:13px ui-monospace,Menlo,monospace;background:#f2f3f5;padding:1px 5px;border-radius:4px}.link{display:block;user-select:all;word-break:break-all;padding:10px 12px;margin:12px 0}dl{display:grid;grid-template-columns:auto 1fr;gap:4px 16px;margin:18px 0}dt{color:#646a73}dd{margin:0}.bad{color:#d83931}.btn{display:inline-block;font:inherit;font-weight:600;color:#fff;background:#1f2329;border:0;border-radius:8px;padding:10px 18px;text-decoration:none;cursor:pointer}input{font:13px ui-monospace,Menlo,monospace;width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #d0d3d6;border-radius:6px;margin:6px 0 10px}ol{padding-left:20px}@media(prefers-color-scheme:dark){body{background:#1b1b1f;color:#e6e6e6}.muted,dt{color:#9a9ca3}code{background:#2a2b30}.btn{background:#e6e6e6;color:#1b1b1f}input{background:#2a2b30;color:#e6e6e6;border-color:#3a3b40}}</style></head><body>${inner}${script ? `<script nonce="${nonce}">${script}<\/script>` : ""}</body></html>`;
-  return new Response(html2, { status: status2, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline';${script ? ` script-src 'nonce-${nonce}';` : ""} frame-ancestors 'none'; base-uri 'none'; form-action 'self'`, "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY" } });
-}
-__name(page, "page");
-var CLAIM_MINUTES = 60;
-function claimOpen(env, t = Date.now()) {
-  const at = Date.parse(env.CF_VERSION_METADATA?.timestamp ?? "");
-  return Number.isFinite(at) && t - at >= -6e4 && t - at < CLAIM_MINUTES * 6e4;
-}
-__name(claimOpen, "claimOpen");
-var appLink = /* @__PURE__ */ __name((link2) => `quietmd://open?view=sync&connect=${encodeURIComponent(link2)}`, "appLink");
-function linkPage(req, base, key, fresh) {
-  const link2 = `${base}/pair#${key}`;
-  return page(req, tr(req, "\u8FDE\u63A5\u5230 Quiet", "Connect Quiet"), `<h1>${fresh ? tr(req, "\u670D\u52A1\u5668\u8BBE\u7F6E\u597D\u4E86", "Your server is ready") : tr(req, "\u8FDE\u63A5\u94FE\u63A5", "Connection link")}</h1>
-<p>${tr(req, "\u5728\u88C5\u4E86 Quiet \u7684\u7535\u8111\u4E0A\u70B9\u4E0B\u9762\u7684\u6309\u94AE\uFF0CQuiet \u4F1A\u95EE\u300C\u8FDE\u63A5\u5230\u8FD9\u53F0\u670D\u52A1\u5668\uFF1F\u300D\uFF0C\u70B9\u300C\u8FDE\u63A5\u300D\u3002", "On a computer with Quiet, click the button; Quiet asks whether to connect to this server: choose Connect.")}</p>
-<p><a class="btn" href="${esc(appLink(link2))}">${tr(req, "\u5728 Quiet \u4E2D\u6253\u5F00", "Open in Quiet")}</a></p>
-<p class="muted">${tr(req, "\u6309\u94AE\u6CA1\u53CD\u5E94\uFF0C\u5C31\u590D\u5236\u4E0B\u9762\u8FD9\u884C\uFF0C\u7C98\u8D34\u5230 Quiet \u7684\u300C\u8BBE\u7F6E \u203A \u540C\u6B65 \u203A \u81EA\u5DF1\u7684\u670D\u52A1\u5668 \u203A \u8FDE\u63A5\u5DF2\u6709\u7684\u670D\u52A1\u5668\u300D\uFF1A", "If nothing happens, copy this line and paste it in Quiet: Settings \u203A Sync \u203A Your own server \u203A Connect to a server you have.")}</p>
-<code class="link">${esc(link2)}</code>
-<p class="muted">${tr(req, '\u8FD9\u4E2A\u94FE\u63A5\u5C31\u662F\u670D\u52A1\u5668\u7684\u94A5\u5319\uFF0C\u53EA\u7528\u5728\u4F60\u81EA\u5DF1\u7684\u8BBE\u5907\u4E0A\u3002\u5173\u6389\u8FD9\u9875\u540E\u5B83\u4E0D\u4F1A\u518D\u663E\u793A\uFF1A\u624B\u673A\u548C\u522B\u7684\u7535\u8111\uFF0C\u5728\u5DF2\u7ECF\u8FDE\u4E0A\u7684\u7535\u8111\u4E0A\u70B9\u300C\u6DFB\u52A0\u8BBE\u5907\u300D\u626B\u7801\u5C31\u884C\u3002\u8FD8\u6CA1\u88C5 Quiet\uFF1F\u5230 <a href="https://quiet.md">quiet.md</a> \u4E0B\u8F7D\u3002', `This link is the server's key: use it only on your own devices. It isn't shown again once you close this page; to add a phone or another computer, choose Add Device on one that's connected and scan its code. No Quiet yet? Get it at <a href="https://quiet.md">quiet.md</a>.`)}</p>`);
-}
-__name(linkPage, "linkPage");
-async function home(env, base, req) {
-  const s = await info(env);
-  const t = /* @__PURE__ */ __name((z, e) => tr(req, z, e), "t");
-  const about = `<h1>${t("Quiet \u540C\u6B65\u670D\u52A1\u5668", "Quiet sync server")}</h1><p class="muted">${t('\u8FD9\u662F\u4F60\u81EA\u5DF1\u7684 <a href="https://quiet.md">Quiet</a> \u540C\u6B65\u670D\u52A1\uFF0C\u5728\u4F60\u7684 Cloudflare \u8D26\u53F7\u91CC\u3002\u7B14\u8BB0\u901A\u8FC7\u5B83\u5728\u4F60\u7684\u8BBE\u5907\u4E4B\u95F4\u540C\u6B65\uFF0C\u6CA1\u6709\u8D26\u53F7\u8981\u767B\u5F55\u3002', 'Your own sync service for <a href="https://quiet.md">Quiet</a>, on your Cloudflare account. Notes sync through here between your devices; there is no account to sign in to.')}</p>`;
-  const details = `<dl><dt>${t("\u5730\u5740", "Address")}</dt><dd><code>${esc(base)}</code></dd><dt>${t("\u7248\u672C", "Version")}</dt><dd>${esc(s.version)}</dd><dt>${t("\u5B58\u50A8", "Storage")}</dt><dd>${s.storage === "r2" ? "R2" : "Durable Objects"}${t("\uFF0C\u4E0A\u9650 ", ", up to ")}${(s.quota / 1024 ** 3).toFixed(0)} GB</dd></dl>`;
-  if (s.key === "missing" && claimOpen(env)) return page(req, t("\u8BBE\u7F6E Quiet \u540C\u6B65\u670D\u52A1\u5668", "Set up your Quiet sync server"), `${about}
-<p>${t("\u90E8\u7F72\u597D\u4E86\uFF0C\u8FD8\u5DEE\u4E00\u6B65\uFF1A\u751F\u6210\u670D\u52A1\u5668\u7684\u94A5\u5319\u3002\u70B9\u4E0B\u9762\u7684\u6309\u94AE\uFF0C\u7136\u540E\u5728 Quiet \u91CC\u8FDE\u63A5\u3002", "It's deployed; one step left: make the server's key. Click the button, then connect in Quiet.")}</p>
-<form method="post" action="/setup"><button class="btn" type="submit">${t("\u8BBE\u7F6E\u8FD9\u53F0\u670D\u52A1\u5668", "Set up this server")}</button></form>
-<p class="muted">${t(`\u90E8\u7F72\u540E ${CLAIM_MINUTES} \u5206\u949F\u5185\u3001\u7B2C\u4E00\u4E2A\u70B9\u8FD9\u4E2A\u6309\u94AE\u7684\u4EBA\u62FF\u5230\u94A5\u5319\uFF0C\u6240\u4EE5\u73B0\u5728\u5C31\u70B9\u3002`, `The first person to click this within ${CLAIM_MINUTES} minutes of the deploy gets the key, so do it now.`)}</p>${details}`);
-  if (s.key === "missing") return page(req, t("Quiet \u540C\u6B65\u670D\u52A1\u5668", "Quiet sync server"), `${about}
-<p class="bad">${t("\u8FD9\u53F0\u670D\u52A1\u5668\u8FD8\u6CA1\u6709\u94A5\u5319\uFF0C\u7F51\u9875\u8BBE\u7F6E\u7684\u65F6\u95F4\uFF08\u90E8\u7F72\u540E\u4E00\u5C0F\u65F6\uFF09\u5DF2\u7ECF\u8FC7\u4E86\u3002", "This server has no key yet, and the time to set it up here (an hour after the deploy) has passed.")}</p>
-<ol><li>${t("\u5728 Cloudflare \u6253\u5F00\u300CWorkers \u548C Pages \u203A quiet-sync \u203A \u8BBE\u7F6E \u203A \u53D8\u91CF\u548C\u673A\u5BC6\u300D\uFF0C\u6DFB\u52A0\u4E00\u4E2A\u673A\u5BC6 <code>QUIET_KEY</code>\uFF0C\u503C\u662F\u4EFB\u610F 16 \u4F4D\u4EE5\u4E0A\u7684\u5B57\u7B26\u4E32\uFF0C\u4FDD\u5B58\u3002", "In Cloudflare, open Workers & Pages \u203A quiet-sync \u203A Settings \u203A Variables and Secrets, add a secret <code>QUIET_KEY</code> with any 16 or more characters, and save.")}</li><li>${t("\u56DE\u5230\u8FD9\u9875\uFF0C\u5728\u4E0B\u9762\u586B\u540C\u4E00\u4E2A\u503C\u3002", "Come back here and enter the same value below.")}</li></ol>${keyForm(req)}${details}`);
-  if (s.key === "weak") return page(req, t("Quiet \u540C\u6B65\u670D\u52A1\u5668", "Quiet sync server"), `${about}<p class="bad">${t(`\u673A\u5BC6 QUIET_KEY \u592A\u77ED\uFF0C\u81F3\u5C11\u8981 ${MIN_KEY} \u4E2A\u5B57\u7B26\uFF1A\u5728 Cloudflare \u91CC\u6539\u957F\u4E00\u70B9\u518D\u56DE\u6765\u3002`, `The secret QUIET_KEY is too short (${MIN_KEY}+ characters): make it longer in Cloudflare, then come back.`)}</p>${details}`);
-  return page(req, t("Quiet \u540C\u6B65\u670D\u52A1\u5668", "Quiet sync server"), `${about}
-<p><b>${t("\u8FDE\u63A5\u8BBE\u5907\uFF1A", "Connect a device:")}</b>${t("\u5728\u5DF2\u7ECF\u8FDE\u4E0A\u7684\u8BBE\u5907\u4E0A\u70B9\u300C\u8BBE\u7F6E \u203A \u540C\u6B65 \u203A \u6DFB\u52A0\u8BBE\u5907\u300D\uFF0C\u626B\u7801\u6216\u8005\u590D\u5236\u94FE\u63A5\u3002\u90E8\u7F72\u65F6\u81EA\u5DF1\u8BBE\u4E86 QUIET_KEY \u7684\uFF0C\u5728\u4E0B\u9762\u586B\u5B83\uFF0C\u5F97\u5230\u8FDE\u63A5\u94FE\u63A5\u3002", "on a device that's connected, choose Settings \u203A Sync \u203A Add Device and scan its code or copy its link. If you set QUIET_KEY when deploying, enter it below for a connection link.")}</p>${keyForm(req)}${details}
-<p class="muted">${t(`\u6CA1\u6709\u5DF2\u8FDE\u63A5\u7684\u8BBE\u5907\u3001\u94FE\u63A5\u4E5F\u6CA1\u5B58\uFF1F\u5728\u7535\u8111\u4E0A\u7684 Quiet \u91CC\u6253\u5F00\u300C\u8BBE\u7F6E \u203A \u540C\u6B65 \u203A \u81EA\u5DF1\u7684\u670D\u52A1\u5668\u300D\uFF0C\u7C98\u8D34\u8FD9\u4E2A\u5730\u5740\uFF08<code>${esc(base)}</code>\uFF09\uFF0C\u70B9\u300C\u7528 Cloudflare \u627E\u56DE\u2026\u300D\uFF1A\u7528\u90E8\u7F72\u5B83\u7684 Cloudflare \u8D26\u53F7\u751F\u6210\u4E00\u628A\u65B0\u94A5\u5319\u5E76\u8FDE\u4E0A\u3002\u4E5F\u53EF\u4EE5\u5728 Cloudflare \u91CC\u8BBE\u4E00\u4E2A\u65B0\u7684 QUIET_KEY\uFF0C\u5E76\u5728 D1 \u6570\u636E\u5E93 quiet-sync \u4E0A\u6267\u884C <code>DELETE FROM selfhost WHERE k = 'key_hash'</code>\u3002`, `No device connected and no link kept? In Quiet on a computer, open Settings \u203A Sync \u203A Your own server, paste this address (<code>${esc(base)}</code>) and choose Find with Cloudflare\u2026: a new key is made with the Cloudflare account it runs on, and the computer connects. Or set a new QUIET_KEY in Cloudflare and run <code>DELETE FROM selfhost WHERE k = 'key_hash'</code> on the D1 database quiet-sync.`)}</p>`);
-}
-__name(home, "home");
-function keyForm(req) {
-  return `<form method="post" action="/link"><input name="key" type="password" autocomplete="off" placeholder="QUIET_KEY" required minlength="${MIN_KEY}" maxlength="200"><button class="btn" type="submit">${tr(req, "\u5F97\u5230\u8FDE\u63A5\u94FE\u63A5", "Get the connection link")}</button></form>`;
-}
-__name(keyForm, "keyForm");
-async function claim(env, base, req) {
-  await limitSignIn(env, clientIp(req));
-  const t = /* @__PURE__ */ __name((z, e) => tr(req, z, e), "t");
-  if ((await keyState(env)).state !== "missing" || !claimOpen(env)) return page(req, t("\u5DF2\u7ECF\u8BBE\u7F6E\u8FC7\u4E86", "Already set up"), `<h1>${t("\u5DF2\u7ECF\u8BBE\u7F6E\u8FC7\u4E86", "This server is set up already")}</h1><p>${t("\u94A5\u5319\u5DF2\u7ECF\u751F\u6210\u8FC7\uFF08\u6216\u8005\u7F51\u9875\u8BBE\u7F6E\u7684\u65F6\u95F4\u5DF2\u8FC7\uFF09\u3002\u5728\u5DF2\u7ECF\u8FDE\u4E0A\u7684\u8BBE\u5907\u4E0A\u70B9\u300C\u6DFB\u52A0\u8BBE\u5907\u300D\u8FDE\u63A5\u522B\u7684\u8BBE\u5907\u3002", "Its key was made already (or the time to set it up here has passed). Choose Add Device on a connected device to connect another.")}</p><p><a href="/">${t("\u8FD4\u56DE", "Back")}</a></p>`, 409);
-  const key = newKey(), at = now();
-  const r = await env.DB.prepare("INSERT OR IGNORE INTO selfhost (k, v) VALUES ('key_hash', ?)").bind(await sha256hex(key)).run();
-  if (r.meta.changes !== 1) return page(req, t("\u5DF2\u7ECF\u8BBE\u7F6E\u8FC7\u4E86", "Already set up"), `<h1>${t("\u5DF2\u7ECF\u8BBE\u7F6E\u8FC7\u4E86", "This server is set up already")}</h1><p><a href="/">${t("\u8FD4\u56DE", "Back")}</a></p>`, 409);
-  await env.DB.batch([
-    env.DB.prepare("INSERT OR REPLACE INTO selfhost (k, v) VALUES ('key_set_at', ?)").bind(String(at)),
-    env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'key', 'set up on its page', ?)").bind(OWNER, at)
-  ]);
-  return linkPage(req, base, key, true);
-}
-__name(claim, "claim");
-async function linkFor(env, base, req) {
-  await limitSignIn(env, clientIp(req));
-  const key = String((await req.formData().catch(() => null))?.get("key") ?? "").trim();
-  const k = await keyState(env);
-  if (!key || key.length > 200 || !k.hash || !same(await sha256hex(key), k.hash)) return page(req, tr(req, "\u4E0D\u5BF9", "Not the key"), `<h1>${tr(req, "\u4E0D\u662F\u8FD9\u53F0\u670D\u52A1\u5668\u7684\u94A5\u5319", "That isn't this server's key")}</h1><p><a href="/">${tr(req, "\u8FD4\u56DE", "Back")}</a></p>`, 401);
-  return linkPage(req, base, key, false);
-}
-__name(linkFor, "linkFor");
-function pairPage(req) {
-  const script = `var h=location.hash;if(/^#q[kp]_[a-z2-7]+$/.test(h)){var a=document.getElementById("open");a.href="quietmd://open?view=sync&connect="+encodeURIComponent(location.origin+"/pair"+h);a.parentNode.hidden=false;document.getElementById("copy").hidden=true}`;
-  return page(req, tr(req, "\u8FDE\u63A5\u5230 Quiet", "Connect to Quiet"), `<h1>${tr(req, "\u5728 Quiet \u4E2D\u6253\u5F00\u8FD9\u4E2A\u94FE\u63A5", "Open this link in Quiet")}</h1>
-<p hidden><a class="btn" id="open" href="#">${tr(req, "\u5728 Quiet \u4E2D\u6253\u5F00", "Open in Quiet")}</a></p>
-<p class="muted">${tr(req, 'Quiet \u4F1A\u95EE\u300C\u8FDE\u63A5\u5230\u8FD9\u53F0\u670D\u52A1\u5668\uFF1F\u300D\uFF0C\u70B9\u300C\u8FDE\u63A5\u300D\u3002\u8FD8\u6CA1\u88C5 Quiet\uFF1F\u5230 <a href="https://quiet.md">quiet.md</a> \u4E0B\u8F7D\u3002', 'Quiet asks whether to connect to this server: choose Connect. No Quiet yet? Get it at <a href="https://quiet.md">quiet.md</a>.')}</p>
-<p id="copy">${tr(req, "\u8FD9\u662F\u628A\u8BBE\u5907\u8FDE\u63A5\u5230 Quiet \u540C\u6B65\u670D\u52A1\u5668\u7684\u94FE\u63A5\u3002\u590D\u5236\u8FD9\u4E00\u9875\u7684\u5B8C\u6574\u5730\u5740\uFF08\u8FDE\u540C # \u540E\u9762\u7684\u90E8\u5206\uFF09\uFF0C\u7C98\u8D34\u5230 Quiet \u7684\u300C\u8BBE\u7F6E \u203A \u540C\u6B65 \u203A \u81EA\u5DF1\u7684\u670D\u52A1\u5668 \u203A \u8FDE\u63A5\u5DF2\u6709\u7684\u670D\u52A1\u5668\u300D\u3002", "This is a link to connect a device to a Quiet sync server. Copy this page's address (all of it, with the part after #) and paste it in Quiet: Settings \u203A Sync \u203A Your own server \u203A Connect to a server you have.")}</p>`, 200, script);
-}
-__name(pairPage, "pairPage");
 
 // src/jobs.ts
 import * as zlib from "node:zlib";
@@ -4132,12 +3904,12 @@ async function purge(a, user, s) {
       const prefixes = [`u/${user}/`, `exports/${user}/`];
       let p = s.prefix;
       for (let calls = 0; calls < 30 && p < prefixes.length; calls += 2) {
-        const list = await env.OBJECTS.list({ prefix: prefixes[p], limit: 1e3 });
-        if (!list.objects.length) {
+        const list2 = await env.OBJECTS.list({ prefix: prefixes[p], limit: 1e3 });
+        if (!list2.objects.length) {
           p++;
           continue;
         }
-        await env.OBJECTS.delete(list.objects.map((o) => o.key));
+        await env.OBJECTS.delete(list2.objects.map((o) => o.key));
       }
       return { state: p < prefixes.length ? { ...s, prefix: p } : { phase: "rows" } };
     }
@@ -4161,12 +3933,711 @@ async function purge(a, user, s) {
 __name(purge, "purge");
 var JOBS = { purge, drop, export: exportJob, gc };
 
+// src/ops.ts
+var DAY3 = 864e5;
+var UNDELETE_DAYS = 30;
+var EXPORTS_PER_DAY = 5;
+function library(r) {
+  const out = { id: r.id, name: r.name, format: r.format, head: r.head ?? null, created: r.created_at, updated: r.updated_at, bytes: r.bytes ?? 0, files: r.files ?? 0 };
+  if (r.enc && r.enc !== "none") Object.assign(out, { enc: r.enc, meta: r.meta ?? null, plaintext_purged: r.plaintext_purged_at ?? null });
+  if (r.workspace_id) out.workspace = r.workspace_id;
+  return out;
+}
+__name(library, "library");
+var account = /* @__PURE__ */ __name((env, user) => env.ACCOUNT.get(env.ACCOUNT.idFromName(user)), "account");
+async function me(env, user) {
+  const u = await env.DB.prepare("SELECT id, email, name, picture, plan FROM users WHERE id = ? AND deleted_at IS NULL").bind(user).first();
+  if (!u) fail("not_found", "no such account");
+  return {
+    user: { id: u.id, email: u.email, name: u.name, picture: u.picture ?? null, plan: u.plan },
+    usage: await account(env, user).usage(),
+    limits: { max_file_bytes: P.max_file_bytes, max_files_per_library: P.max_files_per_library, upload_bytes_per_hour: P.upload_bytes_per_hour },
+    sign_ins: await signInsOf(env, user)
+  };
+}
+__name(me, "me");
+async function libraries(env, user) {
+  const rows = await env.DB.prepare("SELECT * FROM libraries WHERE user_id = ? AND deleted_at IS NULL ORDER BY created_at").bind(user).all();
+  return rows.results.map(library);
+}
+__name(libraries, "libraries");
+async function deletedLibraries(env, user) {
+  const rows = await env.DB.prepare("SELECT * FROM libraries WHERE user_id = ? AND deleted_at IS NOT NULL AND deleted_at > ? ORDER BY deleted_at DESC").bind(user, now() - UNDELETE_DAYS * DAY3).all();
+  return rows.results.map((r) => ({ ...library(r), deleted: r.deleted_at, purge_at: r.deleted_at + UNDELETE_DAYS * DAY3 }));
+}
+__name(deletedLibraries, "deletedLibraries");
+async function deleteLibrary(env, user, id) {
+  const r = await env.DB.prepare("UPDATE libraries SET deleted_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL").bind(now(), id, user).run();
+  if (!r.meta.changes) fail("not_found", "no such library");
+  await releasePending(env, user);
+}
+__name(deleteLibrary, "deleteLibrary");
+async function releasePending(env, user) {
+  if (!await migrating(env, user)) await account(env, user).scheduleGc(user, 0, true, true, true);
+}
+__name(releasePending, "releasePending");
+async function clearPending(env, user) {
+  await env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'clear_pending', '', ?)").bind(user, now()).run();
+  await account(env, user).scheduleGc(user, 0, true, true, true);
+  return space(env, user);
+}
+__name(clearPending, "clearPending");
+async function undeleteLibrary(env, user, id) {
+  const row = await env.DB.prepare("SELECT * FROM libraries WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL AND deleted_at > ?").bind(id, user, now() - UNDELETE_DAYS * DAY3).first();
+  if (!row) fail("not_found", "no deleted library with that id in the last 30 days");
+  await env.DB.prepare("UPDATE libraries SET deleted_at = NULL WHERE id = ? AND user_id = ?").bind(id, user).run();
+  return library(row);
+}
+__name(undeleteLibrary, "undeleteLibrary");
+async function librarySpace(env, user, l) {
+  const f = await env.LIBRARY.get(env.LIBRARY.idFromName(l.id)).space(l.id, user, l.deleted_at !== null);
+  return { id: l.id, name: l.name, deleted: l.deleted_at ?? null, ...f };
+}
+__name(librarySpace, "librarySpace");
+async function space(env, user) {
+  const rows = (await env.DB.prepare("SELECT id, name, deleted_at FROM libraries WHERE user_id = ? AND (deleted_at IS NULL OR deleted_at > ?) ORDER BY created_at").bind(user, now() - UNDELETE_DAYS * DAY3).all()).results;
+  const all2 = [];
+  for (const l of rows) all2.push(await librarySpace(env, user, l));
+  return { usage: await account(env, user).usage(), libraries: all2.filter((l) => l.deleted === null), deleted: all2.filter((l) => l.deleted !== null) };
+}
+__name(space, "space");
+async function spaceFiles(env, user, id, q) {
+  const pick = /* @__PURE__ */ __name((k) => q.get(k), "pick");
+  return env.LIBRARY.get(env.LIBRARY.idFromName(id)).files(id, user, { view: pick("view"), type: pick("type"), sort: pick("sort"), offset: pick("offset"), limit: pick("limit") });
+}
+__name(spaceFiles, "spaceFiles");
+var CLEAR_PATHS = 1e3;
+async function clearHistory(env, user, id, b = {}) {
+  const db = env.DB;
+  const audit = /* @__PURE__ */ __name((detail) => db.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'clear_history', ?, ?)").bind(user, detail, now()), "audit");
+  if (typeof b !== "object" || b === null || b.paths !== void 0 && !Array.isArray(b.paths) || b.deleted !== void 0 && typeof b.deleted !== "boolean" || b.internal !== void 0 && typeof b.internal !== "boolean") fail("bad_request", "paths, deleted, internal or before");
+  const byFile = Array.isArray(b.paths) || b.deleted === true || b.internal === true;
+  if (byFile && b.before !== void 0) fail("bad_request", "before, or by file: not both");
+  if (byFile) {
+    const paths = Array.isArray(b.paths) ? b.paths : [];
+    if (paths.length > CLEAR_PATHS || !paths.every((p) => typeof p === "string" && p.length > 0 && p.length <= 4096)) fail("bad_request", `paths: up to ${CLEAR_PATHS}`);
+    const forget = await env.LIBRARY.get(env.LIBRARY.idFromName(id)).clearFiles(id, user, { paths, deleted: b.deleted === true, internal: b.internal === true });
+    const acct = account(env, user);
+    for (let i = 0; i < forget.length; i += 5e3) await acct.forget(id, forget.slice(i, i + 5e3));
+    await audit(`${id} files`).run();
+    await acct.scheduleGc(user, 0, true, true);
+    return space(env, user);
+  }
+  if (b.before !== void 0 && !(typeof b.before === "number" && Number.isFinite(b.before))) fail("bad_request", "before");
+  const lib = await env.LIBRARY.get(env.LIBRARY.idFromName(id)).clearHistory(id, user, b.before);
+  if (lib.head && lib.removed.length) await audit(b.before === void 0 ? id : `${id} before ${b.before}`).run();
+  await account(env, user).scheduleGc(user, 0, true, true);
+  return space(env, user);
+}
+__name(clearHistory, "clearHistory");
+async function purgeLibrary(env, user, id) {
+  const row = await env.DB.prepare("SELECT 1 FROM libraries WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL").bind(id, user).first();
+  if (!row) fail("not_found", "no folder removed from the cloud with that id");
+  await account(env, user).dropLibraries(user, [id], true);
+  await releasePending(env, user);
+  return space(env, user);
+}
+__name(purgeLibrary, "purgeLibrary");
+async function deleteAccount(env, user, confirm) {
+  const u = await env.DB.prepare("SELECT email FROM users WHERE id = ? AND deleted_at IS NULL").bind(user).first();
+  if (!u) fail("not_found", "no such account");
+  if (typeof confirm !== "string" || confirm.trim().toLowerCase() !== u.email.toLowerCase()) fail("bad_request", "type the account's email to confirm");
+  const t = now();
+  await env.DB.batch([
+    env.DB.prepare("UPDATE users SET deleted_at = ? WHERE id = ?").bind(t, user),
+    env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL").bind(t, user)
+  ]);
+  await revoke(env, user);
+  await account(env, user).startPurge(user);
+}
+__name(deleteAccount, "deleteAccount");
+var OLD_APPS_FOR = 30 * 24 * 36e5;
+async function oldApps(env, user) {
+  const t = now();
+  const rows = await env.DB.prepare("SELECT device_name, platform, app_version, last_seen, protocol FROM sessions WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? AND kind != 'web' AND last_seen > ? AND protocol IN (0, 3) ORDER BY last_seen DESC").bind(user, t, t - OLD_APPS_FOR).all();
+  const encrypts = /* @__PURE__ */ __name((v) => {
+    const n = (v ?? "").split("/")[0].split(/[.+-]/).slice(0, 3).map(Number);
+    return n.length === 3 && n.every(Number.isInteger) && n[0] === 0 && n[1] === 2 && n[2] >= 7 && n[2] <= 13;
+  }, "encrypts");
+  return rows.results.filter((r) => r.protocol === 3 || encrypts(r.app_version)).slice(0, 50).map((r) => ({ device_name: r.device_name, platform: r.platform, app_version: r.app_version, last_seen: r.last_seen }));
+}
+__name(oldApps, "oldApps");
+async function retired(env, user) {
+  return !!await env.DB.prepare("SELECT 1 FROM libraries WHERE user_id = ? AND decrypted_at IS NOT NULL LIMIT 1").bind(user).first();
+}
+__name(retired, "retired");
+var sessionId = /* @__PURE__ */ __name((hash) => hash.slice(0, 16), "sessionId");
+async function sessionsOf(env, user, current) {
+  const rows = await env.DB.prepare("SELECT token_hash, kind, device_name, platform, app_version, created_at, last_seen FROM sessions WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? ORDER BY last_seen DESC LIMIT 200").bind(user, now()).all();
+  return rows.results.map((r) => ({ id: sessionId(r.token_hash), kind: r.kind, device_name: r.device_name, platform: r.platform, app_version: r.app_version, created: r.created_at, last_seen: r.last_seen, current: r.token_hash === current }));
+}
+__name(sessionsOf, "sessionsOf");
+async function revokeSessions(env, user, id, current = null) {
+  if (id !== null && !/^[0-9a-f]{16}$/.test(id)) fail("not_found", "no such session");
+  const which = id === null ? "" : " AND substr(token_hash, 1, 16) = ?";
+  const args = id === null ? [user] : [user, id];
+  const rows = (await env.DB.prepare(`SELECT token_hash FROM sessions WHERE user_id = ? AND revoked_at IS NULL${which}`).bind(...args).all()).results;
+  if (id !== null && !rows.length) fail("not_found", "no such session");
+  const t = now();
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL${which}`).bind(t, ...args),
+    env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'sessions_revoked', ?, ?)").bind(user, id === null ? `all ${rows.length}` : "one", t)
+  ]);
+  await closeFeeds(env, user, rows.map((r) => sessionId(r.token_hash)));
+  return { revoked: rows.length, current: current !== null && rows.some((r) => r.token_hash === current) };
+}
+__name(revokeSessions, "revokeSessions");
+async function revokeDevice(env, user, device, current = null) {
+  if (!/^[A-Za-z0-9-]{8,80}$/.test(device)) fail("bad_request", "device: its id on the device list");
+  const which = " AND device_id != '' AND (device_id = ? OR device_id LIKE ? || '-%' OR ? LIKE device_id || '-%')";
+  const rows = (await env.DB.prepare(`SELECT token_hash FROM sessions WHERE user_id = ? AND revoked_at IS NULL${which}`).bind(user, device, device, device).all()).results;
+  if (current !== null && rows.some((r) => r.token_hash === current)) fail("bad_request", "that is this device");
+  if (!rows.length) return { revoked: 0, current: false };
+  const t = now();
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL${which}`).bind(t, user, device, device, device),
+    env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'sessions_revoked', ?, ?)").bind(user, `device ${rows.length}`, t)
+  ]);
+  await closeFeeds(env, user, rows.map((r) => sessionId(r.token_hash)));
+  return { revoked: rows.length, current: false };
+}
+__name(revokeDevice, "revokeDevice");
+async function closeFeeds(env, user, ids) {
+  if (!ids.length) return;
+  const libs = (await env.DB.prepare("SELECT id FROM libraries WHERE user_id = ? AND deleted_at IS NULL").bind(user).all()).results;
+  await Promise.all(libs.map((l) => env.LIBRARY.get(env.LIBRARY.idFromName(l.id)).signedOut(ids).catch(() => {
+  })));
+}
+__name(closeFeeds, "closeFeeds");
+function exportBody(r, url = null) {
+  return { id: r.id, status: r.status, history: !!r.history, created: r.created_at, ready: r.ready_at ?? null, expires: r.expires_at ?? null, bytes: r.bytes, files: r.files, url };
+}
+__name(exportBody, "exportBody");
+async function startExport(env, user, history2, tz = null) {
+  const t = now();
+  const running = await env.DB.prepare("SELECT * FROM exports WHERE user_id = ? AND status = 'running'").bind(user).first();
+  if (running) return exportBody(running);
+  const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM exports WHERE user_id = ? AND created_at > ?").bind(user, t - DAY3).first();
+  if ((n?.n ?? 0) >= EXPORTS_PER_DAY) fail("rate_limited", `at most ${EXPORTS_PER_DAY} exports a day`, { retry_after: 3600 });
+  const id = newId("x_");
+  const row = { id, user_id: user, status: "running", history: history2 ? 1 : 0, r2_key: `exports/${user}/${id}.zip`, bytes: 0, files: 0, created_at: t };
+  await env.DB.prepare("INSERT INTO exports (id, user_id, status, history, r2_key, created_at) VALUES (?, ?, 'running', ?, ?, ?)").bind(id, user, row.history, row.r2_key, t).run();
+  if (!await account(env, user).startExport(user, id, history2, tz)) {
+    await env.DB.prepare("UPDATE exports SET status = 'failed' WHERE id = ?").bind(id).run();
+    fail("rate_limited", "an export is already being made", { retry_after: 60 });
+  }
+  return exportBody(row);
+}
+__name(startExport, "startExport");
+async function exportsOf(env, user) {
+  const rows = await env.DB.prepare("SELECT * FROM exports WHERE user_id = ? ORDER BY created_at DESC LIMIT 10").bind(user).all();
+  return rows.results.map((r) => exportBody(r));
+}
+__name(exportsOf, "exportsOf");
+async function exportStatus(env, user, id) {
+  const r = await env.DB.prepare("SELECT * FROM exports WHERE id = ? AND user_id = ?").bind(id, user).first();
+  if (!r) fail("not_found", "no such export");
+  if (r.status !== "ready" || r.expires_at < now()) return exportBody(r);
+  const token = newId("") + newId("");
+  await env.DB.prepare("UPDATE exports SET token_hash = ? WHERE id = ? AND user_id = ?").bind(await sha256hex(token), id, user).run();
+  return exportBody(r, `${env.PUBLIC_API.replace(/\/$/, "")}/v1/exports/${id}/${token}`);
+}
+__name(exportStatus, "exportStatus");
+async function downloadExport(env, ctx, id, token, day2 = null, zone = null) {
+  const r = await env.DB.prepare("SELECT * FROM exports WHERE id = ?").bind(id).first();
+  const gone = /* @__PURE__ */ __name(() => fail("not_found", "this download link was used already or has expired; make a new export"), "gone");
+  if (!r || r.status !== "ready" || !r.token_hash || r.expires_at < now() || r.token_hash !== await sha256hex(token)) return gone();
+  const used = await env.DB.prepare("UPDATE exports SET token_hash = NULL WHERE id = ? AND token_hash = ? AND status = 'ready'").bind(id, r.token_hash).run();
+  if (used.meta.changes !== 1) return gone();
+  const o = await env.OBJECTS.get(r.r2_key);
+  if (!o) return gone();
+  const { readable, writable } = new FixedLengthStream(o.size);
+  ctx.waitUntil(o.body.pipeTo(writable).catch(() => {
+  }));
+  return new Response(readable, { headers: {
+    "Content-Type": "application/zip",
+    "Content-Disposition": `attachment; filename="Quiet export ${exportDay(r.created_at, day2, zone)}.zip"`,
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff"
+  } });
+}
+__name(downloadExport, "downloadExport");
+function exportDay(t, day2, zone) {
+  if (day2 && /^\d{4}-\d\d-\d\d$/.test(day2)) return day2;
+  if (zone) try {
+    return new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(t));
+  } catch {
+  }
+  return new Date(t).toISOString().slice(0, 10);
+}
+__name(exportDay, "exportDay");
+function e2eeMode(env) {
+  if (env.E2EE === "opt-in" || env.E2EE === "default" || env.E2EE === "off") return env.E2EE;
+  return env.MODE === "selfhost" ? "opt-in" : "off";
+}
+__name(e2eeMode, "e2eeMode");
+function status(env) {
+  const e2ee2 = e2eeMode(env);
+  return { ok: true, protocol: P.protocol, min_protocol: 1, min_app: env.MIN_APP ?? null, message: null, e2ee: e2ee2 };
+}
+__name(status, "status");
+async function due(env) {
+  const t = now();
+  const libs = (await env.DB.prepare("SELECT l.id, l.user_id FROM libraries l JOIN users u ON u.id = l.user_id WHERE l.deleted_at IS NOT NULL AND l.deleted_at < ? AND u.deleted_at IS NULL LIMIT 200").bind(t - UNDELETE_DAYS * DAY3).all()).results;
+  const byUser = /* @__PURE__ */ new Map();
+  for (const l of libs) byUser.set(l.user_id, [...byUser.get(l.user_id) ?? [], l.id]);
+  for (const [user, ids] of [...byUser].slice(0, 10)) await account(env, user).dropLibraries(user, ids);
+  const gone = (await env.DB.prepare("SELECT id FROM users WHERE deleted_at IS NOT NULL AND deleted_at < ? LIMIT 5").bind(t - 6e5).all()).results;
+  for (const u of gone) await account(env, u.id).startPurge(u.id);
+  const old = (await env.DB.prepare("SELECT id, r2_key FROM exports WHERE status IN ('ready', 'downloaded') AND expires_at IS NOT NULL AND expires_at < ? LIMIT 500").bind(t).all()).results;
+  if (old.length) await env.OBJECTS.delete(old.map((e) => e.r2_key));
+  const stmts = [];
+  for (let i = 0; i < old.length; i += 90) {
+    const ids = old.slice(i, i + 90).map((e) => e.id);
+    stmts.push(env.DB.prepare(`UPDATE exports SET status = CASE status WHEN 'ready' THEN 'expired' ELSE status END, expires_at = NULL, token_hash = NULL WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids));
+  }
+  stmts.push(env.DB.prepare("UPDATE exports SET status = 'failed' WHERE status = 'running' AND created_at < ?").bind(t - 2 * DAY3));
+  stmts.push(env.DB.prepare("DELETE FROM exports WHERE status != 'running' AND created_at < ? AND expires_at IS NULL").bind(t - 30 * DAY3));
+  await env.DB.batch(stmts);
+  await env.DB.prepare("DELETE FROM library_keys WHERE library_id IN (SELECT id FROM libraries WHERE decrypted_at IS NOT NULL AND decrypted_at < ?)").bind(t - 35 * DAY3).run();
+  const late = (await env.DB.prepare("SELECT id FROM users WHERE deleted_at IS NULL AND created_at < ? AND (gc_at IS NULL OR gc_at < ?) ORDER BY gc_at LIMIT 15").bind(t - 2 * DAY3, t - 2 * DAY3).all()).results;
+  for (const u of late) await account(env, u.id).scheduleGc(u.id);
+}
+__name(due, "due");
+async function wrap(f) {
+  try {
+    return { ok: true, value: await f() };
+  } catch (e) {
+    if (e instanceof ApiError) return { ok: false, code: e.code, message: e.message, ...e.extra.retry_after ? { retry_after: e.extra.retry_after } : {} };
+    console.error(e);
+    return { ok: false, code: "internal", message: "something went wrong on our side" };
+  }
+}
+__name(wrap, "wrap");
+function internalApi(env) {
+  return {
+    /** `ip`: the browser's address (the web Worker's request's CF-Connecting-IP), counted against `auth_per_ip_per_minute`. */
+    signIn: /* @__PURE__ */ __name((idToken, nonce, deviceName, ip = null) => wrap(async () => {
+      await limitSignIn(env, ip);
+      return signInWith(env, { id_token: idToken, device_id: "", device_name: deviceName, platform: "web" }, "web", nonce ?? void 0, ip);
+    }), "signIn"),
+    /** Apple's form post, read by the web Worker: the token, its code and the nonce it sent (in the clear). */
+    signInApple: /* @__PURE__ */ __name((identityToken, code, nonce, name, deviceName, ip = null) => wrap(async () => {
+      await limitSignIn(env, ip);
+      const b = { identity_token: identityToken, authorization_code: code ?? void 0, nonce, name, device_id: "", device_name: deviceName, platform: "web" };
+      return signInAppleWith(env, b, "web", ip);
+    }), "signInApple"),
+    /** The web's sign-in page asking for a code (`ip`: the browser's). */
+    emailStart: /* @__PURE__ */ __name((address2, ip = null) => wrap(async () => {
+      await limitSignIn(env, ip);
+      return start(env, normalize(address2), ip);
+    }), "emailStart"),
+    /** The code typed there, for a 'web' session. */
+    signInEmail: /* @__PURE__ */ __name((address2, code, deviceName, ip = null) => wrap(async () => {
+      await limitSignIn(env, ip);
+      return signInEmailWith(env, { email: address2, code, device_id: "", device_name: deviceName, platform: "web" }, "web", ip);
+    }), "signInEmail"),
+    /** Another way to sign in, added on the web's account page (`nonce`: the one sent Google). */
+    link: /* @__PURE__ */ __name((user, b, nonce) => wrap(() => link(env, user, b, nonce ?? void 0)), "link"),
+    unlink: /* @__PURE__ */ __name((user, provider) => wrap(() => unlink(env, user, provider)), "unlink"),
+    me: /* @__PURE__ */ __name((user) => wrap(() => me(env, user)), "me"),
+    libraries: /* @__PURE__ */ __name((user) => wrap(async () => ({ libraries: await libraries(env, user), deleted: await deletedLibraries(env, user) })), "libraries"),
+    deleteLibrary: /* @__PURE__ */ __name((user, id) => wrap(() => deleteLibrary(env, user, id)), "deleteLibrary"),
+    undeleteLibrary: /* @__PURE__ */ __name((user, id) => wrap(() => undeleteLibrary(env, user, id)), "undeleteLibrary"),
+    /** `current`: the web session's token hash, to mark it in the list. */
+    sessions: /* @__PURE__ */ __name((user, current) => wrap(() => sessionsOf(env, user, current)), "sessions"),
+    /** `id` null: every session of the account, the web one asking too. */
+    revokeSessions: /* @__PURE__ */ __name((user, id, current) => wrap(() => revokeSessions(env, user, id, current)), "revokeSessions"),
+    deleteAccount: /* @__PURE__ */ __name((user, confirm) => wrap(() => deleteAccount(env, user, confirm)), "deleteAccount"),
+    startExport: /* @__PURE__ */ __name((user, history2, tz = null) => wrap(() => startExport(env, user, history2, tz)), "startExport"),
+    exports: /* @__PURE__ */ __name((user) => wrap(() => exportsOf(env, user)), "exports"),
+    exportStatus: /* @__PURE__ */ __name((user, id) => wrap(() => exportStatus(env, user, id)), "exportStatus"),
+    status: /* @__PURE__ */ __name(() => wrap(async () => status(env)), "status")
+  };
+}
+__name(internalApi, "internalApi");
+
+// src/team.ts
+var list = /* @__PURE__ */ __name((s) => (s ?? "").split(",").map((d) => d.trim().toLowerCase().replace(/^@/, "")).filter(Boolean), "list");
+var address = /* @__PURE__ */ __name((s) => typeof s === "string" ? s.trim().toLowerCase() : "", "address");
+function googleOf(env) {
+  const domains = list(env.GOOGLE_DOMAINS), client_id = env.GOOGLE_DESKTOP_CLIENT_ID;
+  return client_id && env.GOOGLE_DESKTOP_CLIENT_SECRET && domains.length ? { google: { client_id, domains } } : {};
+}
+__name(googleOf, "googleOf");
+async function signIn2(env, req) {
+  const g = googleOf(env).google;
+  if (!g) return fail("not_found", "this server has no Google sign-in: connect with its key (POST /v1/auth/pair)");
+  env.GOOGLE_CLIENT_IDS = g.client_id;
+  const admin = await owner(env);
+  return signInTeam(env, req, (id) => {
+    if (!id.hd || !g.domains.includes(id.hd.toLowerCase())) return fail("forbidden", `only Google accounts of ${g.domains.join(", ")} may sign in here`);
+    return address(env.OWNER_EMAIL) && address(id.email) === address(env.OWNER_EMAIL) ? { ...admin, picture: null } : null;
+  });
+}
+__name(signIn2, "signIn");
+async function workspaces(env, email) {
+  const mine = email === null ? "" : " WHERE id IN (SELECT workspace_id FROM workspace_members WHERE email = ?)", arg = email === null ? [] : [email];
+  const [ws, libs, people] = await env.DB.batch([
+    env.DB.prepare(`SELECT id, name FROM workspaces${mine} ORDER BY created_at`).bind(...arg),
+    env.DB.prepare("SELECT id, workspace_id FROM libraries WHERE workspace_id IS NOT NULL AND deleted_at IS NULL ORDER BY created_at"),
+    env.DB.prepare("SELECT m.workspace_id, m.email, (SELECT u.name FROM users u WHERE lower(u.email) = m.email AND u.deleted_at IS NULL ORDER BY u.created_at DESC LIMIT 1) AS name FROM workspace_members m ORDER BY m.added_at, m.email")
+  ]);
+  return ws.results.map((w) => ({
+    id: w.id,
+    name: w.name,
+    role: email === null ? "owner" : "member",
+    libraries: libs.results.filter((l) => l.workspace_id === w.id).map((l) => l.id),
+    members: people.results.filter((m) => m.workspace_id === w.id).map((m) => ({ email: m.email, name: m.name ?? null }))
+  }));
+}
+__name(workspaces, "workspaces");
+async function recheck(env) {
+  const rows = (await env.DB.prepare("SELECT token_hash FROM sessions WHERE user_id != ? AND revoked_at IS NULL").bind(OWNER).all()).results;
+  if (rows.length) await closeFeeds(env, OWNER, rows.map((r) => sessionId(r.token_hash)));
+}
+__name(recheck, "recheck");
+var nameOf = /* @__PURE__ */ __name((n) => {
+  const s = typeof n === "string" ? n.trim().slice(0, 100) : "";
+  return s || fail("bad_request", "name");
+}, "nameOf");
+async function change(env, id, b) {
+  const t = now(), todo = [env.DB.prepare("UPDATE workspaces SET updated_at = ? WHERE id = ?").bind(t, id)];
+  if (b.name !== void 0) todo.push(env.DB.prepare("UPDATE workspaces SET name = ? WHERE id = ?").bind(nameOf(b.name), id));
+  if (b.libraries !== void 0) {
+    const ids = [...new Set(b.libraries)];
+    if (!Array.isArray(b.libraries) || ids.length > 200 || !ids.every((l) => /^l_[a-z2-7]{10,40}$/.test(l))) fail("bad_request", "libraries");
+    todo.push(env.DB.prepare("UPDATE libraries SET workspace_id = NULL WHERE workspace_id = ?").bind(id));
+    for (const l of ids) todo.push(env.DB.prepare("UPDATE libraries SET workspace_id = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL").bind(id, l, OWNER));
+  }
+  if (b.members !== void 0) {
+    if (!Array.isArray(b.members)) fail("bad_request", "members");
+    const domains = list(env.GOOGLE_DOMAINS), who = [...new Set(b.members.map(address))];
+    if (who.length > 500) fail("bad_request", "a workspace has at most 500 people");
+    for (const e of who) if (e.length > 254 || !/^[^@\s]+@[^@\s]+$/.test(e) || !domains.includes(e.split("@")[1])) fail("bad_request", `${e || "an empty address"} can't sign in here: only Google accounts of ${domains.join(", ") || "a domain set in GOOGLE_DOMAINS"} can`);
+    todo.push(env.DB.prepare("DELETE FROM workspace_members WHERE workspace_id = ? AND email NOT IN (SELECT value FROM json_each(?))").bind(id, JSON.stringify(who)));
+    for (const e of who) todo.push(env.DB.prepare("INSERT OR IGNORE INTO workspace_members (workspace_id, email, added_at) VALUES (?, ?, ?)").bind(id, e, t));
+  }
+  todo.push(env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'workspace', ?, ?)").bind(OWNER, `${id} ${Object.keys(b).join(" ")}`.slice(0, 200), t));
+  await env.DB.batch(todo);
+  if (b.libraries !== void 0 || b.members !== void 0) await recheck(env);
+}
+__name(change, "change");
+async function ownerRoute(req, env, parts) {
+  const m = req.method, id = parts[2];
+  if (!id) {
+    if (m === "GET") return json({ workspaces: await workspaces(env, null) });
+    if (m !== "POST") return fail("not_found", "no such route");
+    const name = nameOf((await body(req))?.name), made2 = newId("w_"), t = now();
+    await env.DB.prepare("INSERT INTO workspaces (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)").bind(made2, name, t, t).run();
+    return json((await workspaces(env, null)).find((w) => w.id === made2), 201);
+  }
+  if (parts.length !== 3 || !await env.DB.prepare("SELECT 1 FROM workspaces WHERE id = ?").bind(id).first()) return fail("not_found", "no such workspace");
+  if (m === "PATCH") {
+    await change(env, id, await body(req) ?? {});
+    return json((await workspaces(env, null)).find((w) => w.id === id));
+  }
+  if (m === "DELETE") {
+    await env.DB.batch([
+      env.DB.prepare("UPDATE libraries SET workspace_id = NULL WHERE workspace_id = ?").bind(id),
+      env.DB.prepare("DELETE FROM workspace_members WHERE workspace_id = ?").bind(id),
+      env.DB.prepare("DELETE FROM workspaces WHERE id = ?").bind(id),
+      env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'workspace', ?, ?)").bind(OWNER, `${id} deleted`, now())
+    ]);
+    await recheck(env);
+    return json({});
+  }
+  return fail("not_found", "no such route");
+}
+__name(ownerRoute, "ownerRoute");
+var IN_LIBRARY = /* @__PURE__ */ new Set(["GET ", "GET head", "POST head", "POST commit", "POST changes", "POST restore", "GET log", "POST history", "GET live"]);
+async function memberRoute(req, env, who, parts, to) {
+  const m = req.method, path = parts.slice(1).join("/");
+  if (!await env.ACCOUNT.get(env.ACCOUNT.idFromName(who.user)).take("requests", 1, P.requests_per_minute, 6e4)) fail("rate_limited", "too many requests", { retry_after: 10 });
+  const u = await env.DB.prepare("SELECT id, email, name, picture FROM users WHERE id = ?").bind(who.user).first();
+  const email = address(u?.email);
+  if (m === "POST" && path === "auth/logout") {
+    await revokeSessions(env, who.user, sessionId(who.session));
+    return json({});
+  }
+  if (m === "GET" && path === "sessions") return json({ sessions: await sessionsOf(env, who.user, who.session) });
+  if (m === "DELETE" && parts[1] === "sessions" && parts.length <= 3 && !new URL(req.url).search) return json(await revokeSessions(env, who.user, parts[2] ?? null, who.session));
+  if (m === "GET" && path === "me") return json({ user: { id: u.id, email: u.email, name: u.name, picture: u.picture ?? null, plan: "member" }, usage: { current: 0, history: 0, quota: quota(env) }, limits: { max_file_bytes: P.max_file_bytes, max_files_per_library: P.max_files_per_library, upload_bytes_per_hour: P.upload_bytes_per_hour }, sign_ins: await signInsOf(env, who.user) });
+  if (m === "GET" && path === "workspaces") return json({ workspaces: await workspaces(env, email) });
+  const shared = "user_id = ? AND deleted_at IS NULL AND workspace_id IN (SELECT workspace_id FROM workspace_members WHERE email = ?)";
+  if (m === "GET" && path === "libraries") {
+    if (new URL(req.url).searchParams.get("deleted") === "1") return json({ libraries: [] });
+    return json({ libraries: (await env.DB.prepare(`SELECT * FROM libraries WHERE ${shared} ORDER BY created_at`).bind(OWNER, email).all()).results.map(library) });
+  }
+  if (parts[1] === "libraries" && parts[2]) {
+    if (!await env.DB.prepare(`SELECT 1 FROM libraries WHERE id = ? AND ${shared}`).bind(parts[2], OWNER, email).first()) fail("not_found", "no such library");
+    if (!IN_LIBRARY.has(`${m} ${parts.slice(3).join("/")}`)) fail("owner_only", "only the server's owner can do that to a shared folder");
+    return to.library({ ...who, user: OWNER }, parts[2], parts.slice(3));
+  }
+  if (parts[1] === "objects") {
+    if (!await env.DB.prepare(`SELECT 1 FROM libraries WHERE ${shared} LIMIT 1`).bind(OWNER, email).first()) fail("owner_only", "nothing is shared with you here");
+    return to.objects({ ...who, user: OWNER }, parts);
+  }
+  return fail("owner_only", "only the server's owner can do that");
+}
+__name(memberRoute, "memberRoute");
+
+// src/selfhost.ts
+var OWNER = "u_owner";
+var MIN_KEY = 16;
+var PAIR_MINUTES = 10;
+var DEFAULT_QUOTA = { do: 4 * 1024 ** 3, r2: 9 * 1024 ** 3 };
+var selfhost = /* @__PURE__ */ __name((env) => env.MODE === "selfhost", "selfhost");
+var newKey = /* @__PURE__ */ __name(() => `qk_${newId("")}${newId("")}`.slice(0, 55), "newKey");
+var migrated = null;
+function migrate(env) {
+  migrated ??= run(env).catch((e) => {
+    migrated = null;
+    throw e;
+  });
+  return migrated;
+}
+__name(migrate, "migrate");
+function statements(sql) {
+  return sql.split("\n").map((l) => l.replace(/--.*$/, "")).join("\n").split(/;\s*(?:\n|$)/).map((s) => s.trim()).filter(Boolean);
+}
+__name(statements, "statements");
+async function applied(env) {
+  const read = /* @__PURE__ */ __name(async () => new Set((await env.DB.prepare("SELECT name FROM d1_migrations").all()).results.map((r) => r.name)), "read");
+  try {
+    return await read();
+  } catch {
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)").run();
+    return read();
+  }
+}
+__name(applied, "applied");
+async function run(env) {
+  for (let tries = 0; ; tries++) {
+    const done = await applied(env);
+    const todo = MIGRATIONS.filter((m) => !done.has(m.name));
+    if (!todo.length) return;
+    try {
+      for (const m of todo) await env.DB.batch([...statements(m.sql).map((s) => env.DB.prepare(s)), env.DB.prepare("INSERT INTO d1_migrations (name) VALUES (?)").bind(m.name)]);
+      return;
+    } catch (e) {
+      if (tries >= 2) throw e;
+    }
+  }
+}
+__name(run, "run");
+async function setting(env, k) {
+  return (await env.DB.prepare("SELECT v FROM selfhost WHERE k = ?").bind(k).first())?.v ?? null;
+}
+__name(setting, "setting");
+async function keyState(env) {
+  const hash = await setting(env, "key_hash").catch((e) => {
+    if (/no such table/i.test(String(e))) return null;
+    throw e;
+  });
+  if (hash) return { hash, state: "set" };
+  const k = env.QUIET_KEY?.trim();
+  if (!k) return { hash: null, state: "missing" };
+  if (k.length < MIN_KEY) return { hash: null, state: "weak" };
+  return { hash: await sha256hex(k), state: "set" };
+}
+__name(keyState, "keyState");
+function same(a, b) {
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+__name(same, "same");
+async function setKey(env, key, by) {
+  const t = now();
+  await env.DB.batch([
+    env.DB.prepare("INSERT OR REPLACE INTO selfhost (k, v) VALUES ('key_hash', ?)").bind(await sha256hex(key)),
+    env.DB.prepare("INSERT OR REPLACE INTO selfhost (k, v) VALUES ('key_set_at', ?)").bind(String(t)),
+    env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'key', ?, ?)").bind(OWNER, by, t)
+  ]);
+}
+__name(setKey, "setKey");
+async function owner(env) {
+  let u = await env.DB.prepare("SELECT id, email, name, picture, plan FROM users WHERE id = ?").bind(OWNER).first();
+  if (!u) {
+    await env.DB.prepare("INSERT OR IGNORE INTO users (id, email, name, picture, plan, quota_bytes, created_at) VALUES (?, '', 'Quiet', NULL, 'self', ?, ?)").bind(OWNER, quota(env), now()).run();
+    u = await env.DB.prepare("SELECT id, email, name, picture, plan FROM users WHERE id = ?").bind(OWNER).first();
+  }
+  return u;
+}
+__name(owner, "owner");
+function storage(env) {
+  return !env.OBJECTS || isDoBucket(env.OBJECTS) ? "do" : "r2";
+}
+__name(storage, "storage");
+function quota(env) {
+  const q = Number(env.QUOTA_BYTES);
+  return Number.isSafeInteger(q) && q > 0 ? q : DEFAULT_QUOTA[storage(env)];
+}
+__name(quota, "quota");
+async function pair(env, req) {
+  const ip = clientIp(req);
+  await limitSignIn(env, ip);
+  const b = await body(req);
+  const secret2 = typeof b?.secret === "string" ? b.secret.trim() : "";
+  if (!secret2 || secret2.length > 200) fail("bad_request", "secret");
+  const app = req.headers.get(P.headers.app) ?? "";
+  if (secret2.startsWith("qp_")) {
+    const hash = await sha256hex(secret2), t = now();
+    const r = await env.DB.prepare("UPDATE pair_codes SET used_at = ? WHERE hash = ? AND used_at IS NULL AND expires_at > ?").bind(t, hash, t).run();
+    if (r.meta.changes !== 1) fail("unauthorized", "this pairing code was used already or has expired; make a new one on a device that's connected");
+    return newSession(env, await owner(env), b, app, ip, " pair");
+  }
+  const k = await keyState(env);
+  if (k.state === "weak") fail("forbidden", `the server's key (QUIET_KEY) is shorter than ${MIN_KEY} characters; set a longer one in Cloudflare and try again`);
+  if (!k.hash) fail("forbidden", "the server has no key yet: set QUIET_KEY in Cloudflare (Workers \u203A quiet-sync \u203A Settings \u203A Variables and Secrets)");
+  if (!same(await sha256hex(secret2), k.hash)) fail("unauthorized", "that isn't this server's key");
+  return newSession(env, await owner(env), b, app, ip, " key");
+}
+__name(pair, "pair");
+async function pairCode(env, base, session) {
+  const code = `qp_${newId("")}`, t = now(), expires = t + PAIR_MINUTES * 6e4;
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM pair_codes WHERE expires_at < ?").bind(t - 864e5),
+    env.DB.prepare("INSERT INTO pair_codes (hash, created_at, expires_at, by_session) VALUES (?, ?, ?, ?)").bind(await sha256hex(code), t, expires, session.slice(0, 16))
+  ]);
+  return { code, link: `${base}/pair#${code}`, expires };
+}
+__name(pairCode, "pairCode");
+async function rotate(env, base) {
+  const key = newKey();
+  await setKey(env, key, "rotated");
+  return { key, link: `${base}/pair#${key}` };
+}
+__name(rotate, "rotate");
+async function info(env) {
+  return { version: env.SERVER_VERSION ?? "dev", storage: storage(env), region: env.LOCATION_HINT || "auto", key: (await keyState(env)).state, quota: quota(env), ...googleOf(env) };
+}
+__name(info, "info");
+var lastDue = 0;
+function lazyDue(env, ctx, due2) {
+  const t = now();
+  if (t - lastDue < 36e5) return;
+  lastDue = t;
+  ctx.waitUntil(due2(env).catch((e) => console.error("due", e)));
+}
+__name(lazyDue, "lazyDue");
+function allowedOrigin(env, req) {
+  const o = req.headers.get("Origin");
+  if (!o) return null;
+  const list2 = (env.ALLOWED_ORIGINS ?? "https://app.quiet.md").split(",").map((s) => s.trim().replace(/\/$/, "")).filter(Boolean);
+  return list2.includes(o) ? o : null;
+}
+__name(allowedOrigin, "allowedOrigin");
+var CORS_HEADERS = "Authorization, Content-Type, Quiet-Protocol, Quiet-App, Quiet-Object, Quiet-Device";
+function preflight(env, req) {
+  const o = allowedOrigin(env, req);
+  if (!o) return new Response(null, { status: 403 });
+  return new Response(null, { status: 204, headers: { "Access-Control-Allow-Origin": o, "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE", "Access-Control-Allow-Headers": CORS_HEADERS, "Access-Control-Max-Age": "86400", Vary: "Origin" } });
+}
+__name(preflight, "preflight");
+function withCors(env, req, r) {
+  const o = allowedOrigin(env, req);
+  if (!o || r.status === 101) return r;
+  const h = new Headers(r.headers);
+  h.set("Access-Control-Allow-Origin", o);
+  h.set("Access-Control-Expose-Headers", "Quiet-Object, Retry-After");
+  h.append("Vary", "Origin");
+  return new Response(r.body, { status: r.status, statusText: r.statusText, headers: h });
+}
+__name(withCors, "withCors");
+var esc = /* @__PURE__ */ __name((s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`), "esc");
+var zh = /* @__PURE__ */ __name((req) => /^zh/i.test((req.headers.get("Accept-Language") ?? "").trim()), "zh");
+var tr = /* @__PURE__ */ __name((req, z, e) => zh(req) ? z : e, "tr");
+function page(req, title, inner, status2 = 200, script = "") {
+  const nonce = script ? crypto.randomUUID().replace(/-/g, "") : "";
+  const html2 = `<!doctype html><html lang="${zh(req) ? "zh-CN" : "en"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>
+<style>body{font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",system-ui,sans-serif;max-width:560px;margin:56px auto;padding:0 20px;color:#1f2329;background:#fff}h1{font-size:22px;margin:0 0 6px}p{margin:10px 0}.muted{color:#646a73}code{font:13px ui-monospace,Menlo,monospace;background:#f2f3f5;padding:1px 5px;border-radius:4px}.link{display:block;user-select:all;word-break:break-all;padding:10px 12px;margin:12px 0}dl{display:grid;grid-template-columns:auto 1fr;gap:4px 16px;margin:18px 0}dt{color:#646a73}dd{margin:0}.bad{color:#d83931}.btn{display:inline-block;font:inherit;font-weight:600;color:#fff;background:#1f2329;border:0;border-radius:8px;padding:10px 18px;text-decoration:none;cursor:pointer}input{font:13px ui-monospace,Menlo,monospace;width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #d0d3d6;border-radius:6px;margin:6px 0 10px}ol{padding-left:20px}@media(prefers-color-scheme:dark){body{background:#1b1b1f;color:#e6e6e6}.muted,dt{color:#9a9ca3}code{background:#2a2b30}.btn{background:#e6e6e6;color:#1b1b1f}input{background:#2a2b30;color:#e6e6e6;border-color:#3a3b40}}</style></head><body>${inner}${script ? `<script nonce="${nonce}">${script}<\/script>` : ""}</body></html>`;
+  return new Response(html2, { status: status2, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline';${script ? ` script-src 'nonce-${nonce}';` : ""} frame-ancestors 'none'; base-uri 'none'; form-action 'self'`, "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY" } });
+}
+__name(page, "page");
+var CLAIM_MINUTES = 60;
+function claimOpen(env, t = Date.now()) {
+  const at = Date.parse(env.CF_VERSION_METADATA?.timestamp ?? "");
+  return Number.isFinite(at) && t - at >= -6e4 && t - at < CLAIM_MINUTES * 6e4;
+}
+__name(claimOpen, "claimOpen");
+var appLink = /* @__PURE__ */ __name((link2) => `quietmd://open?view=sync&connect=${encodeURIComponent(link2)}`, "appLink");
+function linkPage(req, base, key, fresh) {
+  const link2 = `${base}/pair#${key}`;
+  return page(req, tr(req, "\u8FDE\u63A5\u5230 Quiet", "Connect Quiet"), `<h1>${fresh ? tr(req, "\u670D\u52A1\u5668\u8BBE\u7F6E\u597D\u4E86", "Your server is ready") : tr(req, "\u8FDE\u63A5\u94FE\u63A5", "Connection link")}</h1>
+<p>${tr(req, "\u5728\u88C5\u4E86 Quiet \u7684\u7535\u8111\u4E0A\u70B9\u4E0B\u9762\u7684\u6309\u94AE\uFF0CQuiet \u4F1A\u95EE\u300C\u8FDE\u63A5\u5230\u8FD9\u53F0\u670D\u52A1\u5668\uFF1F\u300D\uFF0C\u70B9\u300C\u8FDE\u63A5\u300D\u3002", "On a computer with Quiet, click the button; Quiet asks whether to connect to this server: choose Connect.")}</p>
+<p><a class="btn" href="${esc(appLink(link2))}">${tr(req, "\u5728 Quiet \u4E2D\u6253\u5F00", "Open in Quiet")}</a></p>
+<p class="muted">${tr(req, "\u6309\u94AE\u6CA1\u53CD\u5E94\uFF0C\u5C31\u590D\u5236\u4E0B\u9762\u8FD9\u884C\uFF0C\u7C98\u8D34\u5230 Quiet \u7684\u300C\u8BBE\u7F6E \u203A \u540C\u6B65 \u203A \u81EA\u5DF1\u7684\u670D\u52A1\u5668 \u203A \u8FDE\u63A5\u5DF2\u6709\u7684\u670D\u52A1\u5668\u300D\uFF1A", "If nothing happens, copy this line and paste it in Quiet: Settings \u203A Sync \u203A Your own server \u203A Connect to a server you have.")}</p>
+<code class="link">${esc(link2)}</code>
+<p class="muted">${tr(req, '\u8FD9\u4E2A\u94FE\u63A5\u5C31\u662F\u670D\u52A1\u5668\u7684\u94A5\u5319\uFF0C\u53EA\u7528\u5728\u4F60\u81EA\u5DF1\u7684\u8BBE\u5907\u4E0A\u3002\u5173\u6389\u8FD9\u9875\u540E\u5B83\u4E0D\u4F1A\u518D\u663E\u793A\uFF1A\u624B\u673A\u548C\u522B\u7684\u7535\u8111\uFF0C\u5728\u5DF2\u7ECF\u8FDE\u4E0A\u7684\u7535\u8111\u4E0A\u70B9\u300C\u6DFB\u52A0\u8BBE\u5907\u300D\u626B\u7801\u5C31\u884C\u3002\u8FD8\u6CA1\u88C5 Quiet\uFF1F\u5230 <a href="https://quiet.md">quiet.md</a> \u4E0B\u8F7D\u3002', `This link is the server's key: use it only on your own devices. It isn't shown again once you close this page; to add a phone or another computer, choose Add Device on one that's connected and scan its code. No Quiet yet? Get it at <a href="https://quiet.md">quiet.md</a>.`)}</p>`);
+}
+__name(linkPage, "linkPage");
+async function home(env, base, req) {
+  const s = await info(env);
+  const t = /* @__PURE__ */ __name((z, e) => tr(req, z, e), "t"), docker = env.SERVER_VERSION === "docker";
+  const about = `<h1>${t("Quiet \u540C\u6B65\u670D\u52A1\u5668", "Quiet sync server")}</h1><p class="muted">${t('\u8FD9\u662F\u4F60\u81EA\u5DF1\u7684 <a href="https://quiet.md">Quiet</a> \u540C\u6B65\u670D\u52A1' + (docker ? "" : "\uFF0C\u5728\u4F60\u7684 Cloudflare \u8D26\u53F7\u91CC") + "\u3002\u7B14\u8BB0\u901A\u8FC7\u5B83\u5728\u4F60\u7684\u8BBE\u5907\u4E4B\u95F4\u540C\u6B65\uFF0C\u6CA1\u6709\u8D26\u53F7\u8981\u767B\u5F55\u3002", 'Your own sync service for <a href="https://quiet.md">Quiet</a>' + (docker ? "" : ", on your Cloudflare account") + ". Notes sync through here between your devices; there is no account to sign in to.")}</p>`;
+  const details = `<dl><dt>${t("\u5730\u5740", "Address")}</dt><dd><code>${esc(base)}</code></dd><dt>${t("\u7248\u672C", "Version")}</dt><dd>${esc(s.version)}</dd><dt>${t("\u5B58\u50A8", "Storage")}</dt><dd>${docker ? t("\u8FD9\u53F0\u673A\u5668", "This machine") : s.storage === "r2" ? "R2" : "Durable Objects"}${t("\uFF0C\u4E0A\u9650 ", ", up to ")}${(s.quota / 1024 ** 3).toFixed(0)} GB</dd></dl>`;
+  if (s.key === "missing" && claimOpen(env)) return page(req, t("\u8BBE\u7F6E Quiet \u540C\u6B65\u670D\u52A1\u5668", "Set up your Quiet sync server"), `${about}
+<p>${t("\u90E8\u7F72\u597D\u4E86\uFF0C\u8FD8\u5DEE\u4E00\u6B65\uFF1A\u751F\u6210\u670D\u52A1\u5668\u7684\u94A5\u5319\u3002\u70B9\u4E0B\u9762\u7684\u6309\u94AE\uFF0C\u7136\u540E\u5728 Quiet \u91CC\u8FDE\u63A5\u3002", "It's deployed; one step left: make the server's key. Click the button, then connect in Quiet.")}</p>
+<form method="post" action="/setup"><button class="btn" type="submit">${t("\u8BBE\u7F6E\u8FD9\u53F0\u670D\u52A1\u5668", "Set up this server")}</button></form>
+<p class="muted">${t(`\u90E8\u7F72\u540E ${CLAIM_MINUTES} \u5206\u949F\u5185\u3001\u7B2C\u4E00\u4E2A\u70B9\u8FD9\u4E2A\u6309\u94AE\u7684\u4EBA\u62FF\u5230\u94A5\u5319\uFF0C\u6240\u4EE5\u73B0\u5728\u5C31\u70B9\u3002`, `The first person to click this within ${CLAIM_MINUTES} minutes of the deploy gets the key, so do it now.`)}</p>${details}`);
+  if (s.key === "missing") return page(req, t("Quiet \u540C\u6B65\u670D\u52A1\u5668", "Quiet sync server"), `${about}
+<p class="bad">${t("\u8FD9\u53F0\u670D\u52A1\u5668\u8FD8\u6CA1\u6709\u94A5\u5319\uFF0C\u7F51\u9875\u8BBE\u7F6E\u7684\u65F6\u95F4\uFF08\u90E8\u7F72\u540E\u4E00\u5C0F\u65F6\uFF09\u5DF2\u7ECF\u8FC7\u4E86\u3002", "This server has no key yet, and the time to set it up here (an hour after the deploy) has passed.")}</p>
+<ol><li>${t("\u5728 Cloudflare \u6253\u5F00\u300CWorkers \u548C Pages \u203A quiet-sync \u203A \u8BBE\u7F6E \u203A \u53D8\u91CF\u548C\u673A\u5BC6\u300D\uFF0C\u6DFB\u52A0\u4E00\u4E2A\u673A\u5BC6 <code>QUIET_KEY</code>\uFF0C\u503C\u662F\u4EFB\u610F 16 \u4F4D\u4EE5\u4E0A\u7684\u5B57\u7B26\u4E32\uFF0C\u4FDD\u5B58\u3002", "In Cloudflare, open Workers & Pages \u203A quiet-sync \u203A Settings \u203A Variables and Secrets, add a secret <code>QUIET_KEY</code> with any 16 or more characters, and save.")}</li><li>${t("\u56DE\u5230\u8FD9\u9875\uFF0C\u5728\u4E0B\u9762\u586B\u540C\u4E00\u4E2A\u503C\u3002", "Come back here and enter the same value below.")}</li></ol>${keyForm(req)}${details}`);
+  if (s.key === "weak") return page(req, t("Quiet \u540C\u6B65\u670D\u52A1\u5668", "Quiet sync server"), `${about}<p class="bad">${t(`\u673A\u5BC6 QUIET_KEY \u592A\u77ED\uFF0C\u81F3\u5C11\u8981 ${MIN_KEY} \u4E2A\u5B57\u7B26\uFF1A\u5728 Cloudflare \u91CC\u6539\u957F\u4E00\u70B9\u518D\u56DE\u6765\u3002`, `The secret QUIET_KEY is too short (${MIN_KEY}+ characters): make it longer in Cloudflare, then come back.`)}</p>${details}`);
+  return page(req, t("Quiet \u540C\u6B65\u670D\u52A1\u5668", "Quiet sync server"), `${about}
+<p><b>${t("\u8FDE\u63A5\u8BBE\u5907\uFF1A", "Connect a device:")}</b>${t("\u5728\u5DF2\u7ECF\u8FDE\u4E0A\u7684\u8BBE\u5907\u4E0A\u70B9\u300C\u8BBE\u7F6E \u203A \u540C\u6B65 \u203A \u6DFB\u52A0\u8BBE\u5907\u300D\uFF0C\u626B\u7801\u6216\u8005\u590D\u5236\u94FE\u63A5\u3002\u90E8\u7F72\u65F6\u81EA\u5DF1\u8BBE\u4E86 QUIET_KEY \u7684\uFF0C\u5728\u4E0B\u9762\u586B\u5B83\uFF0C\u5F97\u5230\u8FDE\u63A5\u94FE\u63A5\u3002", "on a device that's connected, choose Settings \u203A Sync \u203A Add Device and scan its code or copy its link. If you set QUIET_KEY when deploying, enter it below for a connection link.")}</p>${keyForm(req)}${details}
+<p class="muted">${docker ? t("\u94A5\u5319\u4E22\u4E86\uFF1F\u5728\u670D\u52A1\u5668\u4E0A\u7684 .env \u91CC\u6362\u4E00\u4E2A\u65B0\u7684 QUIET_KEY\uFF0C\u518D\u8FD0\u884C <code>RESET_KEY=1 docker compose up -d</code>\uFF0C\u7B49\u5B83\u542F\u52A8\u540E\u8FD0\u884C <code>docker compose up -d</code>\u3002", "Lost the key? On the server, set a new QUIET_KEY in .env and run <code>RESET_KEY=1 docker compose up -d</code>, then <code>docker compose up -d</code> once it is up.") : t(`\u6CA1\u6709\u5DF2\u8FDE\u63A5\u7684\u8BBE\u5907\u3001\u94FE\u63A5\u4E5F\u6CA1\u5B58\uFF1F\u5728\u7535\u8111\u4E0A\u7684 Quiet \u91CC\u6253\u5F00\u300C\u8BBE\u7F6E \u203A \u540C\u6B65 \u203A \u81EA\u5DF1\u7684\u670D\u52A1\u5668\u300D\uFF0C\u7C98\u8D34\u8FD9\u4E2A\u5730\u5740\uFF08<code>${esc(base)}</code>\uFF09\uFF0C\u70B9\u300C\u7528 Cloudflare \u627E\u56DE\u2026\u300D\uFF1A\u7528\u90E8\u7F72\u5B83\u7684 Cloudflare \u8D26\u53F7\u751F\u6210\u4E00\u628A\u65B0\u94A5\u5319\u5E76\u8FDE\u4E0A\u3002\u4E5F\u53EF\u4EE5\u5728 Cloudflare \u91CC\u8BBE\u4E00\u4E2A\u65B0\u7684 QUIET_KEY\uFF0C\u5E76\u5728 D1 \u6570\u636E\u5E93 quiet-sync \u4E0A\u6267\u884C <code>DELETE FROM selfhost WHERE k = 'key_hash'</code>\u3002`, `No device connected and no link kept? In Quiet on a computer, open Settings \u203A Sync \u203A Your own server, paste this address (<code>${esc(base)}</code>) and choose Find with Cloudflare\u2026: a new key is made with the Cloudflare account it runs on, and the computer connects. Or set a new QUIET_KEY in Cloudflare and run <code>DELETE FROM selfhost WHERE k = 'key_hash'</code> on the D1 database quiet-sync.`)}</p>`);
+}
+__name(home, "home");
+function keyForm(req) {
+  return `<form method="post" action="/link"><input name="key" type="password" autocomplete="off" placeholder="QUIET_KEY" required minlength="${MIN_KEY}" maxlength="200"><button class="btn" type="submit">${tr(req, "\u5F97\u5230\u8FDE\u63A5\u94FE\u63A5", "Get the connection link")}</button></form>`;
+}
+__name(keyForm, "keyForm");
+async function claim(env, base, req) {
+  await limitSignIn(env, clientIp(req));
+  const t = /* @__PURE__ */ __name((z, e) => tr(req, z, e), "t");
+  if ((await keyState(env)).state !== "missing" || !claimOpen(env)) return page(req, t("\u5DF2\u7ECF\u8BBE\u7F6E\u8FC7\u4E86", "Already set up"), `<h1>${t("\u5DF2\u7ECF\u8BBE\u7F6E\u8FC7\u4E86", "This server is set up already")}</h1><p>${t("\u94A5\u5319\u5DF2\u7ECF\u751F\u6210\u8FC7\uFF08\u6216\u8005\u7F51\u9875\u8BBE\u7F6E\u7684\u65F6\u95F4\u5DF2\u8FC7\uFF09\u3002\u5728\u5DF2\u7ECF\u8FDE\u4E0A\u7684\u8BBE\u5907\u4E0A\u70B9\u300C\u6DFB\u52A0\u8BBE\u5907\u300D\u8FDE\u63A5\u522B\u7684\u8BBE\u5907\u3002", "Its key was made already (or the time to set it up here has passed). Choose Add Device on a connected device to connect another.")}</p><p><a href="/">${t("\u8FD4\u56DE", "Back")}</a></p>`, 409);
+  const key = newKey(), at = now();
+  const r = await env.DB.prepare("INSERT OR IGNORE INTO selfhost (k, v) VALUES ('key_hash', ?)").bind(await sha256hex(key)).run();
+  if (r.meta.changes !== 1) return page(req, t("\u5DF2\u7ECF\u8BBE\u7F6E\u8FC7\u4E86", "Already set up"), `<h1>${t("\u5DF2\u7ECF\u8BBE\u7F6E\u8FC7\u4E86", "This server is set up already")}</h1><p><a href="/">${t("\u8FD4\u56DE", "Back")}</a></p>`, 409);
+  await env.DB.batch([
+    env.DB.prepare("INSERT OR REPLACE INTO selfhost (k, v) VALUES ('key_set_at', ?)").bind(String(at)),
+    env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'key', 'set up on its page', ?)").bind(OWNER, at)
+  ]);
+  return linkPage(req, base, key, true);
+}
+__name(claim, "claim");
+async function linkFor(env, base, req) {
+  await limitSignIn(env, clientIp(req));
+  const key = String((await req.formData().catch(() => null))?.get("key") ?? "").trim();
+  const k = await keyState(env);
+  if (!key || key.length > 200 || !k.hash || !same(await sha256hex(key), k.hash)) return page(req, tr(req, "\u4E0D\u5BF9", "Not the key"), `<h1>${tr(req, "\u4E0D\u662F\u8FD9\u53F0\u670D\u52A1\u5668\u7684\u94A5\u5319", "That isn't this server's key")}</h1><p><a href="/">${tr(req, "\u8FD4\u56DE", "Back")}</a></p>`, 401);
+  return linkPage(req, base, key, false);
+}
+__name(linkFor, "linkFor");
+function signedInPage(req) {
+  const done = tr(req, "\u767B\u5F55\u5B8C\u6210", "You're signed in");
+  return page(req, done, `<h1>${done}</h1><p class="muted">${tr(req, "\u53EF\u4EE5\u5173\u6389\u8FD9\u4E2A\u9875\u9762\uFF0C\u56DE\u5230 Quiet \u4E86\u3002", "You can close this page and go back to Quiet.")}</p>`);
+}
+__name(signedInPage, "signedInPage");
+function pairPage(req) {
+  const script = `var h=location.hash;if(/^#q[kp]_[a-z2-7]+$/.test(h)){var a=document.getElementById("open");a.href="quietmd://open?view=sync&connect="+encodeURIComponent(location.origin+"/pair"+h);a.parentNode.hidden=false;document.getElementById("copy").hidden=true}`;
+  return page(req, tr(req, "\u8FDE\u63A5\u5230 Quiet", "Connect to Quiet"), `<h1>${tr(req, "\u5728 Quiet \u4E2D\u6253\u5F00\u8FD9\u4E2A\u94FE\u63A5", "Open this link in Quiet")}</h1>
+<p hidden><a class="btn" id="open" href="#">${tr(req, "\u5728 Quiet \u4E2D\u6253\u5F00", "Open in Quiet")}</a></p>
+<p class="muted">${tr(req, 'Quiet \u4F1A\u95EE\u300C\u8FDE\u63A5\u5230\u8FD9\u53F0\u670D\u52A1\u5668\uFF1F\u300D\uFF0C\u70B9\u300C\u8FDE\u63A5\u300D\u3002\u8FD8\u6CA1\u88C5 Quiet\uFF1F\u5230 <a href="https://quiet.md">quiet.md</a> \u4E0B\u8F7D\u3002', 'Quiet asks whether to connect to this server: choose Connect. No Quiet yet? Get it at <a href="https://quiet.md">quiet.md</a>.')}</p>
+<p id="copy">${tr(req, "\u8FD9\u662F\u628A\u8BBE\u5907\u8FDE\u63A5\u5230 Quiet \u540C\u6B65\u670D\u52A1\u5668\u7684\u94FE\u63A5\u3002\u590D\u5236\u8FD9\u4E00\u9875\u7684\u5B8C\u6574\u5730\u5740\uFF08\u8FDE\u540C # \u540E\u9762\u7684\u90E8\u5206\uFF09\uFF0C\u7C98\u8D34\u5230 Quiet \u7684\u300C\u8BBE\u7F6E \u203A \u540C\u6B65 \u203A \u81EA\u5DF1\u7684\u670D\u52A1\u5668 \u203A \u8FDE\u63A5\u5DF2\u6709\u7684\u670D\u52A1\u5668\u300D\u3002", "This is a link to connect a device to a Quiet sync server. Copy this page's address (all of it, with the part after #) and paste it in Quiet: Settings \u203A Sync \u203A Your own server \u203A Connect to a server you have.")}</p>`, 200, script);
+}
+__name(pairPage, "pairPage");
+
 // src/account.ts
 var MAX_CHANGE_TREES = 400;
 var MAX_CHANGES = 2e3;
 var MAX_CHANGE_TREE_BYTES = 1024 * 1024;
-var DAY3 = 864e5;
-var GRACE2 = 7 * DAY3;
+var DAY4 = 864e5;
+var GRACE2 = 7 * DAY4;
 var BIG_REMOVAL = 8 * 1024 * 1024;
 var INLINE_BLOB = 64 * 1024;
 var Account = class extends DurableObject3 {
@@ -4233,7 +4704,7 @@ var Account = class extends DurableObject3 {
     const t = Date.now();
     for (let i = 0; i < shas.length; i += 90) {
       const part = shas.slice(i, i + 90);
-      this.sql.exec(`UPDATE objects SET created = ? WHERE created < ? AND sha IN (${part.map(() => "?").join(",")})`, t, t - DAY3, ...part);
+      this.sql.exec(`UPDATE objects SET created = ? WHERE created < ? AND sha IN (${part.map(() => "?").join(",")})`, t, t - DAY4, ...part);
     }
   }
   /** Which of `shas` aren't stored. */
@@ -4488,15 +4959,15 @@ var Account = class extends DurableObject3 {
     const { added } = await introducedRefs(to, from, async (s) => this.refsOf(s));
     const nodes = this.getSmall(added).filter((o) => o.kind !== "blob");
     nodes.sort((a, b) => a.sha === to ? -1 : b.sha === to ? 1 : a.bytes.byteLength - b.bytes.byteLength);
-    const objects = [];
+    const objects2 = [];
     let size = 0;
     for (const o of nodes) {
       if (o.sha !== to && size + o.bytes.byteLength > MAX_CHANGE_TREE_BYTES) continue;
       size += o.bytes.byteLength;
-      objects.push(o);
+      objects2.push(o);
     }
     const kinds = this.kinds(added);
-    return { objects, blobs: added.filter((s) => kinds[s] === "blob") };
+    return { objects: objects2, blobs: added.filter((s) => kinds[s] === "blob") };
   }
   /**
    * The files that differ between commits `from` and `to` (null: an empty
@@ -4529,18 +5000,18 @@ var Account = class extends DurableObject3 {
       const d = await diff(a, b, fetch2);
       if (d.length > MAX_CHANGES) return none2;
       const changes2 = d.map(([path, x, y]) => ({ path, before: x?.sha ?? null, sha: y?.sha ?? null, size: y?.size ?? 0, ...y?.chunks ? { chunks: y.chunks } : {} }));
-      const objects = [];
+      const objects2 = [];
       if (cb && to) {
-        objects.push({ sha: to, kind: "commit", bytes: cb.slice().buffer });
+        objects2.push({ sha: to, kind: "commit", bytes: cb.slice().buffer });
         let size = cb.length;
         for (const [sha, kind] of b ? await introduced(b, a, fetch2) : []) {
           const t = bytes.get(sha);
           if (kind !== "tree" || !t || size + t.length > MAX_CHANGE_TREE_BYTES) continue;
           size += t.length;
-          objects.push({ sha, kind, bytes: t.slice().buffer });
+          objects2.push({ sha, kind, bytes: t.slice().buffer });
         }
       }
-      return { changes: changes2, objects };
+      return { changes: changes2, objects: objects2 };
     } catch (e) {
       if (e instanceof TooBig || e instanceof Missing || e instanceof BadObject) return none2;
       throw e;
@@ -4605,7 +5076,7 @@ var Account = class extends DurableObject3 {
     if (!this.gcKnown) {
       this.gcKnown = true;
       if (!this.job("gc")) {
-        this.putJob("gc", Date.now() + DAY3, { phase: "start" });
+        this.putJob("gc", Date.now() + DAY4, { phase: "start" });
         void this.schedule();
       }
     }
@@ -4766,11 +5237,11 @@ async function pull(env, user, account2, head, from, to, budget, extra = {}) {
   const sealed = target !== null && from !== target ? await account2.sealedCommit(target) : false;
   if (sealed) return pullSealed(env, user, account2, head, from, target, budget, extra);
   const got = from === target ? { changes: [], objects: [] } : await account2.changes(from, target);
-  const list = got.changes;
+  const list2 = got.changes;
   const out = got.objects.map((o) => [o.sha, o.kind, new Uint8Array(o.bytes)]);
-  if (list) {
+  if (list2) {
     const want = /* @__PURE__ */ new Map();
-    for (const c of list) if (c.sha && !c.chunks && c.size <= budget) want.set(c.sha, c.size);
+    for (const c of list2) if (c.sha && !c.chunks && c.size <= budget) want.set(c.sha, c.size);
     let size = 0, reads = 0;
     const held = new Map((await account2.getSmall([...want.keys()].filter((s) => want.get(s) <= INLINE_BLOB))).map((o) => [o.sha, new Uint8Array(o.bytes)]));
     for (const [sha, n] of [...want].sort((a, b) => a[1] - b[1])) {
@@ -4789,7 +5260,7 @@ async function pull(env, user, account2, head, from, to, budget, extra = {}) {
       out.push([sha, "blob", b]);
     }
   }
-  const answer = { head, to: target, changes: list };
+  const answer = { head, to: target, changes: list2 };
   return encodeFramed({ ...answer, ...extra }, out);
 }
 __name(pull, "pull");
@@ -4819,329 +5290,6 @@ async function pullSealed(env, user, account2, head, from, to, budget, extra) {
   return encodeFramed({ ...answer, ...extra }, out);
 }
 __name(pullSealed, "pullSealed");
-
-// src/ops.ts
-var DAY4 = 864e5;
-var UNDELETE_DAYS = 30;
-var EXPORTS_PER_DAY = 5;
-function library(r) {
-  const out = { id: r.id, name: r.name, format: r.format, head: r.head ?? null, created: r.created_at, updated: r.updated_at, bytes: r.bytes ?? 0, files: r.files ?? 0 };
-  if (r.enc && r.enc !== "none") Object.assign(out, { enc: r.enc, meta: r.meta ?? null, plaintext_purged: r.plaintext_purged_at ?? null });
-  return out;
-}
-__name(library, "library");
-var account = /* @__PURE__ */ __name((env, user) => env.ACCOUNT.get(env.ACCOUNT.idFromName(user)), "account");
-async function me(env, user) {
-  const u = await env.DB.prepare("SELECT id, email, name, picture, plan FROM users WHERE id = ? AND deleted_at IS NULL").bind(user).first();
-  if (!u) fail("not_found", "no such account");
-  return {
-    user: { id: u.id, email: u.email, name: u.name, picture: u.picture ?? null, plan: u.plan },
-    usage: await account(env, user).usage(),
-    limits: { max_file_bytes: P.max_file_bytes, max_files_per_library: P.max_files_per_library, upload_bytes_per_hour: P.upload_bytes_per_hour },
-    sign_ins: await signInsOf(env, user)
-  };
-}
-__name(me, "me");
-async function libraries(env, user) {
-  const rows = await env.DB.prepare("SELECT * FROM libraries WHERE user_id = ? AND deleted_at IS NULL ORDER BY created_at").bind(user).all();
-  return rows.results.map(library);
-}
-__name(libraries, "libraries");
-async function deletedLibraries(env, user) {
-  const rows = await env.DB.prepare("SELECT * FROM libraries WHERE user_id = ? AND deleted_at IS NOT NULL AND deleted_at > ? ORDER BY deleted_at DESC").bind(user, now() - UNDELETE_DAYS * DAY4).all();
-  return rows.results.map((r) => ({ ...library(r), deleted: r.deleted_at, purge_at: r.deleted_at + UNDELETE_DAYS * DAY4 }));
-}
-__name(deletedLibraries, "deletedLibraries");
-async function deleteLibrary(env, user, id) {
-  const r = await env.DB.prepare("UPDATE libraries SET deleted_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL").bind(now(), id, user).run();
-  if (!r.meta.changes) fail("not_found", "no such library");
-  await releasePending(env, user);
-}
-__name(deleteLibrary, "deleteLibrary");
-async function releasePending(env, user) {
-  if (!await migrating(env, user)) await account(env, user).scheduleGc(user, 0, true, true, true);
-}
-__name(releasePending, "releasePending");
-async function clearPending(env, user) {
-  await env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'clear_pending', '', ?)").bind(user, now()).run();
-  await account(env, user).scheduleGc(user, 0, true, true, true);
-  return space(env, user);
-}
-__name(clearPending, "clearPending");
-async function undeleteLibrary(env, user, id) {
-  const row = await env.DB.prepare("SELECT * FROM libraries WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL AND deleted_at > ?").bind(id, user, now() - UNDELETE_DAYS * DAY4).first();
-  if (!row) fail("not_found", "no deleted library with that id in the last 30 days");
-  await env.DB.prepare("UPDATE libraries SET deleted_at = NULL WHERE id = ? AND user_id = ?").bind(id, user).run();
-  return library(row);
-}
-__name(undeleteLibrary, "undeleteLibrary");
-async function librarySpace(env, user, l) {
-  const f = await env.LIBRARY.get(env.LIBRARY.idFromName(l.id)).space(l.id, user, l.deleted_at !== null);
-  return { id: l.id, name: l.name, deleted: l.deleted_at ?? null, ...f };
-}
-__name(librarySpace, "librarySpace");
-async function space(env, user) {
-  const rows = (await env.DB.prepare("SELECT id, name, deleted_at FROM libraries WHERE user_id = ? AND (deleted_at IS NULL OR deleted_at > ?) ORDER BY created_at").bind(user, now() - UNDELETE_DAYS * DAY4).all()).results;
-  const all2 = [];
-  for (const l of rows) all2.push(await librarySpace(env, user, l));
-  return { usage: await account(env, user).usage(), libraries: all2.filter((l) => l.deleted === null), deleted: all2.filter((l) => l.deleted !== null) };
-}
-__name(space, "space");
-async function spaceFiles(env, user, id, q) {
-  const pick = /* @__PURE__ */ __name((k) => q.get(k), "pick");
-  return env.LIBRARY.get(env.LIBRARY.idFromName(id)).files(id, user, { view: pick("view"), type: pick("type"), sort: pick("sort"), offset: pick("offset"), limit: pick("limit") });
-}
-__name(spaceFiles, "spaceFiles");
-var CLEAR_PATHS = 1e3;
-async function clearHistory(env, user, id, b = {}) {
-  const db = env.DB;
-  const audit = /* @__PURE__ */ __name((detail) => db.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'clear_history', ?, ?)").bind(user, detail, now()), "audit");
-  if (typeof b !== "object" || b === null || b.paths !== void 0 && !Array.isArray(b.paths) || b.deleted !== void 0 && typeof b.deleted !== "boolean" || b.internal !== void 0 && typeof b.internal !== "boolean") fail("bad_request", "paths, deleted, internal or before");
-  const byFile = Array.isArray(b.paths) || b.deleted === true || b.internal === true;
-  if (byFile && b.before !== void 0) fail("bad_request", "before, or by file: not both");
-  if (byFile) {
-    const paths = Array.isArray(b.paths) ? b.paths : [];
-    if (paths.length > CLEAR_PATHS || !paths.every((p) => typeof p === "string" && p.length > 0 && p.length <= 4096)) fail("bad_request", `paths: up to ${CLEAR_PATHS}`);
-    const forget = await env.LIBRARY.get(env.LIBRARY.idFromName(id)).clearFiles(id, user, { paths, deleted: b.deleted === true, internal: b.internal === true });
-    const acct = account(env, user);
-    for (let i = 0; i < forget.length; i += 5e3) await acct.forget(id, forget.slice(i, i + 5e3));
-    await audit(`${id} files`).run();
-    await acct.scheduleGc(user, 0, true, true);
-    return space(env, user);
-  }
-  if (b.before !== void 0 && !(typeof b.before === "number" && Number.isFinite(b.before))) fail("bad_request", "before");
-  const lib = await env.LIBRARY.get(env.LIBRARY.idFromName(id)).clearHistory(id, user, b.before);
-  if (lib.head && lib.removed.length) await audit(b.before === void 0 ? id : `${id} before ${b.before}`).run();
-  await account(env, user).scheduleGc(user, 0, true, true);
-  return space(env, user);
-}
-__name(clearHistory, "clearHistory");
-async function purgeLibrary(env, user, id) {
-  const row = await env.DB.prepare("SELECT 1 FROM libraries WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL").bind(id, user).first();
-  if (!row) fail("not_found", "no folder removed from the cloud with that id");
-  await account(env, user).dropLibraries(user, [id], true);
-  await releasePending(env, user);
-  return space(env, user);
-}
-__name(purgeLibrary, "purgeLibrary");
-async function deleteAccount(env, user, confirm) {
-  const u = await env.DB.prepare("SELECT email FROM users WHERE id = ? AND deleted_at IS NULL").bind(user).first();
-  if (!u) fail("not_found", "no such account");
-  if (typeof confirm !== "string" || confirm.trim().toLowerCase() !== u.email.toLowerCase()) fail("bad_request", "type the account's email to confirm");
-  const t = now();
-  await env.DB.batch([
-    env.DB.prepare("UPDATE users SET deleted_at = ? WHERE id = ?").bind(t, user),
-    env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL").bind(t, user)
-  ]);
-  await revoke(env, user);
-  await account(env, user).startPurge(user);
-}
-__name(deleteAccount, "deleteAccount");
-var OLD_APPS_FOR = 30 * 24 * 36e5;
-async function oldApps(env, user) {
-  const t = now();
-  const rows = await env.DB.prepare("SELECT device_name, platform, app_version, last_seen, protocol FROM sessions WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? AND kind != 'web' AND last_seen > ? AND protocol IN (0, 3) ORDER BY last_seen DESC").bind(user, t, t - OLD_APPS_FOR).all();
-  const encrypts = /* @__PURE__ */ __name((v) => {
-    const n = (v ?? "").split("/")[0].split(/[.+-]/).slice(0, 3).map(Number);
-    return n.length === 3 && n.every(Number.isInteger) && n[0] === 0 && n[1] === 2 && n[2] >= 7 && n[2] <= 13;
-  }, "encrypts");
-  return rows.results.filter((r) => r.protocol === 3 || encrypts(r.app_version)).slice(0, 50).map((r) => ({ device_name: r.device_name, platform: r.platform, app_version: r.app_version, last_seen: r.last_seen }));
-}
-__name(oldApps, "oldApps");
-async function retired(env, user) {
-  return !!await env.DB.prepare("SELECT 1 FROM libraries WHERE user_id = ? AND decrypted_at IS NOT NULL LIMIT 1").bind(user).first();
-}
-__name(retired, "retired");
-var sessionId = /* @__PURE__ */ __name((hash) => hash.slice(0, 16), "sessionId");
-async function sessionsOf(env, user, current) {
-  const rows = await env.DB.prepare("SELECT token_hash, kind, device_name, platform, app_version, created_at, last_seen FROM sessions WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? ORDER BY last_seen DESC LIMIT 200").bind(user, now()).all();
-  return rows.results.map((r) => ({ id: sessionId(r.token_hash), kind: r.kind, device_name: r.device_name, platform: r.platform, app_version: r.app_version, created: r.created_at, last_seen: r.last_seen, current: r.token_hash === current }));
-}
-__name(sessionsOf, "sessionsOf");
-async function revokeSessions(env, user, id, current = null) {
-  if (id !== null && !/^[0-9a-f]{16}$/.test(id)) fail("not_found", "no such session");
-  const which = id === null ? "" : " AND substr(token_hash, 1, 16) = ?";
-  const args = id === null ? [user] : [user, id];
-  const rows = (await env.DB.prepare(`SELECT token_hash FROM sessions WHERE user_id = ? AND revoked_at IS NULL${which}`).bind(...args).all()).results;
-  if (id !== null && !rows.length) fail("not_found", "no such session");
-  const t = now();
-  await env.DB.batch([
-    env.DB.prepare(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL${which}`).bind(t, ...args),
-    env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'sessions_revoked', ?, ?)").bind(user, id === null ? `all ${rows.length}` : "one", t)
-  ]);
-  await closeFeeds(env, user, rows.map((r) => sessionId(r.token_hash)));
-  return { revoked: rows.length, current: current !== null && rows.some((r) => r.token_hash === current) };
-}
-__name(revokeSessions, "revokeSessions");
-async function revokeDevice(env, user, device, current = null) {
-  if (!/^[A-Za-z0-9-]{8,80}$/.test(device)) fail("bad_request", "device: its id on the device list");
-  const which = " AND device_id != '' AND (device_id = ? OR device_id LIKE ? || '-%' OR ? LIKE device_id || '-%')";
-  const rows = (await env.DB.prepare(`SELECT token_hash FROM sessions WHERE user_id = ? AND revoked_at IS NULL${which}`).bind(user, device, device, device).all()).results;
-  if (current !== null && rows.some((r) => r.token_hash === current)) fail("bad_request", "that is this device");
-  if (!rows.length) return { revoked: 0, current: false };
-  const t = now();
-  await env.DB.batch([
-    env.DB.prepare(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL${which}`).bind(t, user, device, device, device),
-    env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'sessions_revoked', ?, ?)").bind(user, `device ${rows.length}`, t)
-  ]);
-  await closeFeeds(env, user, rows.map((r) => sessionId(r.token_hash)));
-  return { revoked: rows.length, current: false };
-}
-__name(revokeDevice, "revokeDevice");
-async function closeFeeds(env, user, ids) {
-  if (!ids.length) return;
-  const libs = (await env.DB.prepare("SELECT id FROM libraries WHERE user_id = ? AND deleted_at IS NULL").bind(user).all()).results;
-  await Promise.all(libs.map((l) => env.LIBRARY.get(env.LIBRARY.idFromName(l.id)).signedOut(ids).catch(() => {
-  })));
-}
-__name(closeFeeds, "closeFeeds");
-function exportBody(r, url = null) {
-  return { id: r.id, status: r.status, history: !!r.history, created: r.created_at, ready: r.ready_at ?? null, expires: r.expires_at ?? null, bytes: r.bytes, files: r.files, url };
-}
-__name(exportBody, "exportBody");
-async function startExport(env, user, history2, tz = null) {
-  const t = now();
-  const running = await env.DB.prepare("SELECT * FROM exports WHERE user_id = ? AND status = 'running'").bind(user).first();
-  if (running) return exportBody(running);
-  const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM exports WHERE user_id = ? AND created_at > ?").bind(user, t - DAY4).first();
-  if ((n?.n ?? 0) >= EXPORTS_PER_DAY) fail("rate_limited", `at most ${EXPORTS_PER_DAY} exports a day`, { retry_after: 3600 });
-  const id = newId("x_");
-  const row = { id, user_id: user, status: "running", history: history2 ? 1 : 0, r2_key: `exports/${user}/${id}.zip`, bytes: 0, files: 0, created_at: t };
-  await env.DB.prepare("INSERT INTO exports (id, user_id, status, history, r2_key, created_at) VALUES (?, ?, 'running', ?, ?, ?)").bind(id, user, row.history, row.r2_key, t).run();
-  if (!await account(env, user).startExport(user, id, history2, tz)) {
-    await env.DB.prepare("UPDATE exports SET status = 'failed' WHERE id = ?").bind(id).run();
-    fail("rate_limited", "an export is already being made", { retry_after: 60 });
-  }
-  return exportBody(row);
-}
-__name(startExport, "startExport");
-async function exportsOf(env, user) {
-  const rows = await env.DB.prepare("SELECT * FROM exports WHERE user_id = ? ORDER BY created_at DESC LIMIT 10").bind(user).all();
-  return rows.results.map((r) => exportBody(r));
-}
-__name(exportsOf, "exportsOf");
-async function exportStatus(env, user, id) {
-  const r = await env.DB.prepare("SELECT * FROM exports WHERE id = ? AND user_id = ?").bind(id, user).first();
-  if (!r) fail("not_found", "no such export");
-  if (r.status !== "ready" || r.expires_at < now()) return exportBody(r);
-  const token = newId("") + newId("");
-  await env.DB.prepare("UPDATE exports SET token_hash = ? WHERE id = ? AND user_id = ?").bind(await sha256hex(token), id, user).run();
-  return exportBody(r, `${env.PUBLIC_API.replace(/\/$/, "")}/v1/exports/${id}/${token}`);
-}
-__name(exportStatus, "exportStatus");
-async function downloadExport(env, ctx, id, token, day2 = null, zone = null) {
-  const r = await env.DB.prepare("SELECT * FROM exports WHERE id = ?").bind(id).first();
-  const gone = /* @__PURE__ */ __name(() => fail("not_found", "this download link was used already or has expired; make a new export"), "gone");
-  if (!r || r.status !== "ready" || !r.token_hash || r.expires_at < now() || r.token_hash !== await sha256hex(token)) return gone();
-  const used = await env.DB.prepare("UPDATE exports SET token_hash = NULL WHERE id = ? AND token_hash = ? AND status = 'ready'").bind(id, r.token_hash).run();
-  if (used.meta.changes !== 1) return gone();
-  const o = await env.OBJECTS.get(r.r2_key);
-  if (!o) return gone();
-  const { readable, writable } = new FixedLengthStream(o.size);
-  ctx.waitUntil(o.body.pipeTo(writable).catch(() => {
-  }));
-  return new Response(readable, { headers: {
-    "Content-Type": "application/zip",
-    "Content-Disposition": `attachment; filename="Quiet export ${exportDay(r.created_at, day2, zone)}.zip"`,
-    "Cache-Control": "no-store",
-    "X-Content-Type-Options": "nosniff"
-  } });
-}
-__name(downloadExport, "downloadExport");
-function exportDay(t, day2, zone) {
-  if (day2 && /^\d{4}-\d\d-\d\d$/.test(day2)) return day2;
-  if (zone) try {
-    return new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(t));
-  } catch {
-  }
-  return new Date(t).toISOString().slice(0, 10);
-}
-__name(exportDay, "exportDay");
-function e2eeMode(env) {
-  if (env.E2EE === "opt-in" || env.E2EE === "default" || env.E2EE === "off") return env.E2EE;
-  return env.MODE === "selfhost" ? "opt-in" : "off";
-}
-__name(e2eeMode, "e2eeMode");
-function status(env) {
-  const e2ee2 = e2eeMode(env);
-  return { ok: true, protocol: P.protocol, min_protocol: 1, min_app: env.MIN_APP ?? null, message: null, e2ee: e2ee2 };
-}
-__name(status, "status");
-async function due(env) {
-  const t = now();
-  const libs = (await env.DB.prepare("SELECT l.id, l.user_id FROM libraries l JOIN users u ON u.id = l.user_id WHERE l.deleted_at IS NOT NULL AND l.deleted_at < ? AND u.deleted_at IS NULL LIMIT 200").bind(t - UNDELETE_DAYS * DAY4).all()).results;
-  const byUser = /* @__PURE__ */ new Map();
-  for (const l of libs) byUser.set(l.user_id, [...byUser.get(l.user_id) ?? [], l.id]);
-  for (const [user, ids] of [...byUser].slice(0, 10)) await account(env, user).dropLibraries(user, ids);
-  const gone = (await env.DB.prepare("SELECT id FROM users WHERE deleted_at IS NOT NULL AND deleted_at < ? LIMIT 5").bind(t - 6e5).all()).results;
-  for (const u of gone) await account(env, u.id).startPurge(u.id);
-  const old = (await env.DB.prepare("SELECT id, r2_key FROM exports WHERE status IN ('ready', 'downloaded') AND expires_at IS NOT NULL AND expires_at < ? LIMIT 500").bind(t).all()).results;
-  if (old.length) await env.OBJECTS.delete(old.map((e) => e.r2_key));
-  const stmts = [];
-  for (let i = 0; i < old.length; i += 90) {
-    const ids = old.slice(i, i + 90).map((e) => e.id);
-    stmts.push(env.DB.prepare(`UPDATE exports SET status = CASE status WHEN 'ready' THEN 'expired' ELSE status END, expires_at = NULL, token_hash = NULL WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids));
-  }
-  stmts.push(env.DB.prepare("UPDATE exports SET status = 'failed' WHERE status = 'running' AND created_at < ?").bind(t - 2 * DAY4));
-  stmts.push(env.DB.prepare("DELETE FROM exports WHERE status != 'running' AND created_at < ? AND expires_at IS NULL").bind(t - 30 * DAY4));
-  await env.DB.batch(stmts);
-  await env.DB.prepare("DELETE FROM library_keys WHERE library_id IN (SELECT id FROM libraries WHERE decrypted_at IS NOT NULL AND decrypted_at < ?)").bind(t - 35 * DAY4).run();
-  const late = (await env.DB.prepare("SELECT id FROM users WHERE deleted_at IS NULL AND created_at < ? AND (gc_at IS NULL OR gc_at < ?) ORDER BY gc_at LIMIT 15").bind(t - 2 * DAY4, t - 2 * DAY4).all()).results;
-  for (const u of late) await account(env, u.id).scheduleGc(u.id);
-}
-__name(due, "due");
-async function wrap(f) {
-  try {
-    return { ok: true, value: await f() };
-  } catch (e) {
-    if (e instanceof ApiError) return { ok: false, code: e.code, message: e.message, ...e.extra.retry_after ? { retry_after: e.extra.retry_after } : {} };
-    console.error(e);
-    return { ok: false, code: "internal", message: "something went wrong on our side" };
-  }
-}
-__name(wrap, "wrap");
-function internalApi(env) {
-  return {
-    /** `ip`: the browser's address (the web Worker's request's CF-Connecting-IP), counted against `auth_per_ip_per_minute`. */
-    signIn: /* @__PURE__ */ __name((idToken, nonce, deviceName, ip = null) => wrap(async () => {
-      await limitSignIn(env, ip);
-      return signInWith(env, { id_token: idToken, device_id: "", device_name: deviceName, platform: "web" }, "web", nonce ?? void 0, ip);
-    }), "signIn"),
-    /** Apple's form post, read by the web Worker: the token, its code and the nonce it sent (in the clear). */
-    signInApple: /* @__PURE__ */ __name((identityToken, code, nonce, name, deviceName, ip = null) => wrap(async () => {
-      await limitSignIn(env, ip);
-      const b = { identity_token: identityToken, authorization_code: code ?? void 0, nonce, name, device_id: "", device_name: deviceName, platform: "web" };
-      return signInAppleWith(env, b, "web", ip);
-    }), "signInApple"),
-    /** The web's sign-in page asking for a code (`ip`: the browser's). */
-    emailStart: /* @__PURE__ */ __name((address, ip = null) => wrap(async () => {
-      await limitSignIn(env, ip);
-      return start(env, normalize(address), ip);
-    }), "emailStart"),
-    /** The code typed there, for a 'web' session. */
-    signInEmail: /* @__PURE__ */ __name((address, code, deviceName, ip = null) => wrap(async () => {
-      await limitSignIn(env, ip);
-      return signInEmailWith(env, { email: address, code, device_id: "", device_name: deviceName, platform: "web" }, "web", ip);
-    }), "signInEmail"),
-    /** Another way to sign in, added on the web's account page (`nonce`: the one sent Google). */
-    link: /* @__PURE__ */ __name((user, b, nonce) => wrap(() => link(env, user, b, nonce ?? void 0)), "link"),
-    unlink: /* @__PURE__ */ __name((user, provider) => wrap(() => unlink(env, user, provider)), "unlink"),
-    me: /* @__PURE__ */ __name((user) => wrap(() => me(env, user)), "me"),
-    libraries: /* @__PURE__ */ __name((user) => wrap(async () => ({ libraries: await libraries(env, user), deleted: await deletedLibraries(env, user) })), "libraries"),
-    deleteLibrary: /* @__PURE__ */ __name((user, id) => wrap(() => deleteLibrary(env, user, id)), "deleteLibrary"),
-    undeleteLibrary: /* @__PURE__ */ __name((user, id) => wrap(() => undeleteLibrary(env, user, id)), "undeleteLibrary"),
-    /** `current`: the web session's token hash, to mark it in the list. */
-    sessions: /* @__PURE__ */ __name((user, current) => wrap(() => sessionsOf(env, user, current)), "sessions"),
-    /** `id` null: every session of the account, the web one asking too. */
-    revokeSessions: /* @__PURE__ */ __name((user, id, current) => wrap(() => revokeSessions(env, user, id, current)), "revokeSessions"),
-    deleteAccount: /* @__PURE__ */ __name((user, confirm) => wrap(() => deleteAccount(env, user, confirm)), "deleteAccount"),
-    startExport: /* @__PURE__ */ __name((user, history2, tz = null) => wrap(() => startExport(env, user, history2, tz)), "startExport"),
-    exports: /* @__PURE__ */ __name((user) => wrap(() => exportsOf(env, user)), "exports"),
-    exportStatus: /* @__PURE__ */ __name((user, id) => wrap(() => exportStatus(env, user, id)), "exportStatus"),
-    status: /* @__PURE__ */ __name(() => wrap(async () => status(env)), "status")
-  };
-}
-__name(internalApi, "internalApi");
 
 // src/library.ts
 import { DurableObject as DurableObject4 } from "cloudflare:workers";
@@ -5812,29 +5960,34 @@ function hardened(r) {
 }
 __name(hardened, "hardened");
 async function selfRoute(req, env, ctx) {
-  const url = new URL(req.url), base = url.origin, m = req.method, path = url.pathname.replace(/\/+$/, "") || "/";
+  const url = new URL(req.url), base = env.PUBLIC_URL || url.origin, m = req.method, path = url.pathname.replace(/\/+$/, "") || "/";
   env.PUBLIC_API ||= base;
   if (m === "GET" && path === "/") return home(env, base, req);
   if (m === "GET" && path === "/pair") return pairPage(req);
+  if (m === "GET" && path === "/signed-in") return signedInPage(req);
   if (m === "POST" && path === "/setup") return claim(env, base, req);
   if (m === "POST" && path === "/link") return linkFor(env, base, req);
   if (m === "GET" && path === "/v1/status") return json({ ...status(env), mode: "selfhost", server: await info(env) });
-  if (path === "/v1/auth/google" || path === "/v1/auth/apple" || path.startsWith("/v1/auth/email/") || path.startsWith("/v1/me/sign-ins")) fail("not_found", "this server has no accounts: connect with its key (POST /v1/auth/pair)");
-  if (m === "DELETE" && path === "/v1/me") fail("forbidden", "a server of your own has no account to delete; remove the Worker in Cloudflare instead");
   const protocol = Number(req.headers.get(P.headers.protocol) ?? (req.headers.get("Upgrade")?.toLowerCase() === "websocket" ? url.searchParams.get("protocol") : null));
-  if (m === "POST" && path === "/v1/auth/pair") {
-    if (!(protocol >= 1)) fail("upgrade_required", "update Quiet to keep syncing");
-    return json(await pair(env, req));
-  }
-  if (m === "POST" && (path === "/v1/pair" || path === "/v1/selfhost/key")) {
-    if (!(protocol >= 1)) fail("upgrade_required", "update Quiet to keep syncing");
-    const who = await authenticate(env, req, ctx);
-    return json(path === "/v1/pair" ? await pairCode(env, base, who.session) : await rotate(env, base));
-  }
-  return route(req, env, ctx);
+  if (path.startsWith("/v1/") && !(protocol >= 1) && !(m === "GET" && path.startsWith("/v1/exports/"))) fail("upgrade_required", "update Quiet to keep syncing");
+  if (m === "POST" && path === "/v1/auth/google") return json(await signIn2(env, req));
+  if (path === "/v1/auth/apple" || path.startsWith("/v1/auth/email/") || path.startsWith("/v1/me/sign-ins")) fail("not_found", "this server has no accounts: connect with its key (POST /v1/auth/pair)");
+  if (m === "DELETE" && path === "/v1/me") fail("forbidden", "a server of your own has no account to delete; remove the Worker in Cloudflare instead");
+  if (m === "POST" && path === "/v1/auth/pair") return json(await pair(env, req));
+  if (!path.startsWith("/v1/") || path.startsWith("/v1/exports/")) return route(req, env, ctx);
+  return route(req, env, ctx, async (who) => {
+    const parts = path.slice(1).split("/");
+    if (who.user !== OWNER) return memberRoute(req, env, who, parts, {
+      library: /* @__PURE__ */ __name((as, id, rest) => inLibrary(req, env, ctx, as, id, rest, url, protocol, protocol >= 3), "library"),
+      objects: /* @__PURE__ */ __name((as, p) => objects(req, env, as, env.ACCOUNT.get(env.ACCOUNT.idFromName(as.user)), p), "objects")
+    });
+    if (m === "POST" && path === "/v1/pair") return json(await pairCode(env, base, who.session));
+    if (m === "POST" && path === "/v1/selfhost/key") return json(await rotate(env, base));
+    return parts[1] === "workspaces" ? ownerRoute(req, env, parts) : null;
+  });
 }
 __name(selfRoute, "selfRoute");
-async function route(req, env, ctx) {
+async function route(req, env, ctx, first) {
   const url = new URL(req.url);
   const parts = url.pathname.split("/").filter(Boolean);
   const m = req.method;
@@ -5850,6 +6003,8 @@ async function route(req, env, ctx) {
   if (is("POST", "v1", "auth", "email", "start")) return json(await emailStart(env, req));
   if (is("POST", "v1", "auth", "email", "verify")) return json(await signInEmail(env, req));
   const who = await authenticate(env, req, ctx, protocol >= 4 ? protocol : seals ? 3 : protocol);
+  const own = await first?.(who);
+  if (own) return own;
   const account2 = env.ACCOUNT.get(env.ACCOUNT.idFromName(who.user));
   if (!await account2.take("requests", 1, P.requests_per_minute, 6e4)) fail("rate_limited", "too many requests", { retry_after: 10 });
   if (is("POST", "v1", "auth", "logout")) {
@@ -5916,18 +6071,20 @@ async function route(req, env, ctx) {
       return json({});
     }
   }
-  if (is("POST", "v1", "objects", "missing")) {
-    const b = await body(req);
-    const shas = checkShas(b.shas);
-    return json({ missing: await account2.missing(shas) });
-  }
-  if (is("POST", "v1", "objects", "upload")) return upload2(req, env, who, account2);
-  if (is("POST", "v1", "objects", "batch")) return batch(env, who, account2, checkShas((await body(req)).shas));
-  if (is("PUT", "v1", "objects", "*")) return putObject(req, env, who, account2, parts[2]);
-  if (is("GET", "v1", "objects", "*")) return getObject(req, env, who, account2, parts[2]);
+  if (parts[0] === "v1" && parts[1] === "objects") return objects(req, env, who, account2, parts);
   return fail("not_found", `no route ${m} ${url.pathname}`);
 }
 __name(route, "route");
+async function objects(req, env, who, account2, parts) {
+  const m = req.method, sha = parts.length === 3 ? parts[2] : "";
+  if (m === "POST" && sha === "missing") return json({ missing: await account2.missing(checkShas((await body(req)).shas)) });
+  if (m === "POST" && sha === "upload") return upload2(req, env, who, account2);
+  if (m === "POST" && sha === "batch") return batch(env, who, account2, checkShas((await body(req)).shas));
+  if (m === "PUT" && sha) return putObject(req, env, who, account2, sha);
+  if (m === "GET" && sha) return getObject(req, env, who, account2, sha);
+  return fail("not_found", `no route ${m} /${parts.join("/")}`);
+}
+__name(objects, "objects");
 async function optionalBody(req) {
   const text3 = await req.text();
   if (!text3.trim()) return {};
@@ -6189,9 +6346,9 @@ async function store(env, who, account2, objs, size) {
   }
   if (!objs.length) return;
   if (!await account2.take("upload", size, P.upload_bytes_per_hour, 36e5)) fail("rate_limited", "uploading too much at once", { retry_after: 60 });
-  const list = objs.map(([sha, kind, b]) => ({ sha, kind, size: b.length, ...kind === "blob" && b.length > INLINE_BLOB ? {} : { bytes: b.slice().buffer } }));
-  let r = await account2.accept(list);
-  if (!r.ok) r = await account2.accept(list, await migratingRoom(env, who.user));
+  const list2 = objs.map(([sha, kind, b]) => ({ sha, kind, size: b.length, ...kind === "blob" && b.length > INLINE_BLOB ? {} : { bytes: b.slice().buffer } }));
+  let r = await account2.accept(list2);
+  if (!r.ok) r = await account2.accept(list2, await migratingRoom(env, who.user));
   if (!r.ok) await full(account2, who);
   const blobs = new Map(objs.map(([s, , b]) => [s, b]));
   await Promise.all(r.put.map((s) => env.OBJECTS.put(blobKey(who.user, s), blobs.get(s))));

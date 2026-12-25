@@ -109,6 +109,8 @@ export interface Library {
   enc?: string; meta?: string | null;
   /** An encrypted library made from a plaintext one: when the service let go of the plaintext (§8). */
   plaintext_purged?: number | null;
+  /** Self-hosted: the workspace it is shared in (`Workspace`); absent: nobody's but the owner's. */
+  workspace?: string;
 }
 /** `GET /v1/libraries?deleted=1`: libraries deleted in the last 30 days, which can still be brought back. */
 export interface DeletedLibrary extends Library { deleted: number; purge_at: number }
@@ -206,7 +208,23 @@ export interface Status { ok: boolean; protocol: number; min_protocol: number; m
  * A self-hosted server: the code's version, where files are kept (`do`: Durable Objects, `r2`), the region its
  * data was placed in, whether a usable key is set (`weak`: QUIET_KEY under 16 characters), the space allowed.
  */
-export interface ServerInfo { version: string; storage: "do" | "r2"; region: string; key: "set" | "weak" | "missing"; quota: number }
+export interface ServerInfo {
+  version: string; storage: "do" | "r2"; region: string; key: "set" | "weak" | "missing"; quota: number;
+  /** Its people sign in with Google (docs/design/cloud-teams.md): the desktop client to ask Google with, the company's domains. */
+  google?: { client_id: string; domains: string[] };
+}
+/**
+ * A workspace shared on a self-hosted server: some of the owner's folders (a folder is in one at most) and who may
+ * open them. `role`: the asker's. The owner makes and changes them; a member reads and writes the folders' files.
+ */
+export interface Workspace { id: string; name: string; role: "owner" | "member"; libraries: string[]; members: WorkspaceMember[] }
+/** `name`: Google's, once they have signed in here; until then null. */
+export interface WorkspaceMember { email: string; name: string | null }
+/** `GET /v1/workspaces`; `POST` makes one (`NewWorkspace`), `PATCH /v1/workspaces/:id` changes it, `DELETE` ends the sharing (the folders stay the owner's). */
+export interface Workspaces { workspaces: Workspace[] }
+export interface NewWorkspace { name: string }
+/** Each left out stays; given, `libraries` and `members` (addresses) are the whole of them. */
+export interface ChangeWorkspace { name?: string; libraries?: string[]; members?: string[] }
 /** `POST /v1/auth/pair` (self-hosted): the server key or a one-time pairing code (`qp_…`), for a session like a sign-in's. */
 export interface PairSignIn { secret: string; device_id: string; device_name: string; platform: string }
 /** `POST /v1/pair`: a pairing code for another device, the link that carries it, when it stops working. */

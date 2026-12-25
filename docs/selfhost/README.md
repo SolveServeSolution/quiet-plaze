@@ -9,6 +9,8 @@
 
 最省事的是方式一，点一个按钮，全程不用敲命令。另外三种方式适合已经装好 Quiet、习惯用 Agent 或命令行的人。
 
+不想用 Cloudflare，或者要给公司用（员工用 Google 登录、共享工作区）：用 Docker 部署在自己的机器上，见 [docker.md](docker.md)（英文）。
+
 ## 方式一：一键部署（推荐）
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/s1dashu/quiet-md/tree/main/cloud/selfhost)

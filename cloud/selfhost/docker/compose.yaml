@@ -1,0 +1,28 @@
+# Quiet's sync server with HTTPS in front: see docs/selfhost/docker.md.
+name: quiet-sync
+services:
+  quiet:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    init: true
+    restart: unless-stopped
+    environment:
+      QUIET_KEY: ${QUIET_KEY:?set it in .env}
+      PUBLIC_URL: https://${QUIET_DOMAIN:?set it in .env}
+      QUOTA_GB: ${QUOTA_GB:-50}
+      GOOGLE_DESKTOP_CLIENT_ID: ${GOOGLE_DESKTOP_CLIENT_ID:-}
+      GOOGLE_DESKTOP_CLIENT_SECRET: ${GOOGLE_DESKTOP_CLIENT_SECRET:-}
+      GOOGLE_DOMAINS: ${GOOGLE_DOMAINS:-}
+      OWNER_EMAIL: ${OWNER_EMAIL:-}
+      RESET_KEY: ${RESET_KEY:-}
+    volumes: ["data:/data"]
+    # No `ports`: only Caddy may reach it.
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: { quiet: { condition: service_healthy } }
+    environment: { QUIET_DOMAIN: "${QUIET_DOMAIN}" }
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddy:/data"]
+volumes:
+  data:
+  caddy:

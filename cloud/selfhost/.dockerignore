@@ -1,0 +1,5 @@
+*
+!worker.js
+!docker/package.json
+!docker/package-lock.json
+!docker/serve.mjs

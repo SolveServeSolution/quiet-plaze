@@ -1,0 +1,16 @@
+# HTTPS (the certificate is fetched and renewed by itself), and nothing of the runtime's own let through:
+# its /cdn-cgi/ pages, and the MF- headers it takes orders from. The address limits go by is the caller's:
+# as another proxy in front says it, when QUIET_TRUST names one (dokploy.yaml).
+{
+	servers {
+		{$QUIET_TRUST}
+	}
+}
+{$QUIET_DOMAIN} {
+	@runtime path /cdn-cgi /cdn-cgi/*
+	respond @runtime 404
+	reverse_proxy {$QUIET_UPSTREAM:quiet:8787} {
+		header_up -MF-*
+		header_up CF-Connecting-IP {client_ip}
+	}
+}

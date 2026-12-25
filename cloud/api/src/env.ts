@@ -56,13 +56,19 @@ export interface Env {
   MODE?: string;
   /** Self-hosted: the server key someone chose when deploying (the button, wrangler); a key set from the app (D1) wins. */
   QUIET_KEY?: string;
+  /** Self-hosted: the Google Workspace domains whose people may sign in (team.ts), comma-separated; needs GOOGLE_DESKTOP_CLIENT_ID and its secret. Unset: the key only. */
+  GOOGLE_DOMAINS?: string;
+  /** Self-hosted: the address that signs in as the server's owner instead of as a member. */
+  OWNER_EMAIL?: string;
   /** Self-hosted: the space the person gives themselves, in bytes (under the free plan's by default). */
   QUOTA_BYTES?: string;
   /** Self-hosted: where the Durable Objects go (`apac`, `weur` …), near the person; unset: near the first request. */
   LOCATION_HINT?: string;
   /** Self-hosted: origins whose pages may call the API with a bearer token (the web client), comma-separated. */
   ALLOWED_ORIGINS?: string;
-  /** Self-hosted: the version of the code deployed (set by the build), for upgrades. */
+  /** Self-hosted behind a proxy that ends HTTPS (selfhost/docker): the address people reach it at; unset: the request's own. */
+  PUBLIC_URL?: string;
+  /** Self-hosted: the version of the code deployed (set by the build), for upgrades; `docker` on a machine of one's own. */
   SERVER_VERSION?: string;
   /**
    * Self-hosted: the deployment's version (its `timestamp`, ISO), bound by cloud/selfhost/wrangler.jsonc. A server
