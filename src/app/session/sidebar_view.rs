@@ -509,6 +509,8 @@ impl Workspace {
                         .child(checkbox(if checked { Check::On } else { Check::Off }, false)),
                 )
             })
+            // a heading has no slot for a glyph: its own icon, when it was given one
+            .children(crate::search::folder_mark(e).filter(|_| heading).map(|m| div().ml(px(1.)).mr(px(6.)).flex_none().child(crate::search::mark(m, ROW_ICON))))
             .when(!heading, |d| d.child({
                 // A folder with something in it folds from its icon, the way Notion's
                 // pages do: hovering the row turns the icon into a chevron (pointing
@@ -529,8 +531,10 @@ impl Workspace {
                         let o = if drop_target || !toggle { 0. } else if key == "doc" { self.sidebar.read(cx).drag.open_icon(&e.id, open) } else if open { 1. } else { 0. };
                         let face = |name: &'static str, a: f32| div().absolute().inset_0().flex().items_center().justify_center().opacity((1. - chevron) * a)
                             .child(icon(name, ROW_ICON, Theme::icon()).with_transformation(Transformation::scale(size(s, s))));
-                        d.when(o < 0.995, |d| d.child(face(if drop_target { "folder-input" } else { crate::shared_store::folder_glyph(&e.id) }, 1. - o)))
-                            .when(o > 0.005, |d| d.child(face(if collection { "collection" } else { "folder-open" }, o)))
+                        let own = crate::search::folder_mark(e).filter(|_| !drop_target);
+                        d.when_some(own, |d, m| d.child(div().absolute().inset_0().flex().items_center().justify_center().opacity(1. - chevron).child(crate::search::mark(m, ROW_ICON))))
+                            .when(own.is_none() && o < 0.995, |d| d.child(face(if drop_target { "folder-input" } else { crate::shared_store::folder_glyph(&e.id) }, 1. - o)))
+                            .when(own.is_none() && o > 0.005, |d| d.child(face(if collection { "collection" } else { "folder-open" }, o)))
                         .when(chevron > 0.005, |d| d.child(div().absolute().inset_0().flex().items_center().justify_center().opacity(chevron)
                             .child(icon("disclosure", ROW_ICON, Theme::icon())
                                 .with_transformation(Transformation::rotate(radians(if open { std::f32::consts::FRAC_PI_2 } else { 0. }))))))

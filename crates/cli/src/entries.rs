@@ -93,6 +93,21 @@ impl Session {
         Ok(json!({ "path": path, "id": id, "kind": kind, "locked": on }))
     }
 
+    /// `quiet icon FOLDER/ ICON|none`: a top-level folder's own icon (`store::ICON_GLYPHS`, or an emoji).
+    pub(crate) fn icon_op(&mut self, a: &Value) -> R<Value> {
+        use fdl_core::api::library::store::{ICON_COLORS, ICON_GLYPHS, glyph_of};
+        let Some((top, None)) = self.locate(Some(need(a, "doc")?.trim_end_matches('/')))? else { return Err(fail("bad_args", "only a top-level folder has an icon of its own").hint("a document's: quiet props DOC --icon 📝")) };
+        let icon = match need(a, "icon")?.trim() {
+            "none" | "" => None,
+            e if fdl_core::api::doc::emoji::is_emoji(e) => Some(e.to_string()),
+            g if glyph_of(g).is_some_and(|(_, c)| c.is_some() || !g.contains(':')) => Some(g.to_string()),
+            g => return Err(fail("bad_args", format!("icon {g:?} is neither one emoji nor a glyph")).hint(format!("an emoji, none, or one of {} with or without a colour ({}): cloud:pink", ICON_GLYPHS.join(", "), ICON_COLORS.join(", ")))),
+        };
+        let path = self.full_path(&top, "");
+        self.pending.push(Pending::Icon { top, icon: icon.clone() });
+        Ok(json!({ "path": path, "icon": icon }))
+    }
+
     /// `quiet templates [--in FOLDER]`: the templates of a top-level folder (the one FOLDER is in,
     /// else every one's), each by its path, name and kind.
     pub(crate) fn templates(&mut self, a: &Value) -> R<Value> {

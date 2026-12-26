@@ -379,12 +379,13 @@ impl Render for DraggedTab {
 pub enum Zone { Left, Right, Top, Bottom, Center }
 
 #[derive(Clone)]
-pub(crate) enum Glyph { Emoji(String), Icon(&'static str) }
+pub(crate) enum Glyph { Emoji(String), Icon(&'static str), /** a top-level folder's own */ Folder(String) }
 impl Glyph {
     pub(crate) fn el(&self) -> AnyElement {
         match self {
             Glyph::Emoji(e) => div().flex_none().text_size(px(14.)).child(e.clone()).into_any_element(),
             Glyph::Icon(n) => icon(n, 16., Theme::icon()).flex_none().into_any_element(),
+            Glyph::Folder(m) => crate::search::mark(m, 16.),
         }
     }
 }

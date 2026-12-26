@@ -356,7 +356,7 @@ async function request(m) {
 // ---- Start: the copies from OPFS, who is signed in, the libraries to open.
 
 async function start(requested, google) {
-  await init({ module_or_path: new URL("/z/quiet_sync_bg.303aac163c6c.wasm", import.meta.url) });
+  await init({ module_or_path: new URL("/z/quiet_sync_bg.01794a582cc3.wasm", import.meta.url) });
   let n = 0;
   try {
     const root = await navigator.storage.getDirectory();

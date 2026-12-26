@@ -1261,6 +1261,20 @@ fn render_reads_its_arguments_before_drawing() {
     assert!(!file.exists());
 }
 
+/// 图标: a top-level folder's own, an emoji or a glyph; nothing else is taken.
+#[test]
+fn a_top_level_folder_takes_an_icon() {
+    let (dirs, file, _base) = top_folders(&[("Work", &[("Plan", PLAN)])]);
+    let kept = || fdl_core::api::library::Store::open_top_folder(&dirs[0]).unwrap().top_icon();
+    let icon = |at: &str, i: &str| folders_run(&file, &["icon", at, i]).status.success();
+    assert!(folders_run(&file, &["icon", "Work/", "🔥", "--dry-run"]).status.success());
+    assert_eq!(kept(), None, "a dry run writes nothing");
+    for i in ["🔥", "🧑‍⚕️", "cloud:pink", "cap"] { assert!(icon("Work/", i), "{i}"); assert_eq!(kept().as_deref(), Some(i)); }
+    for (at, i) in [("Work/", "rocket"), ("Work/", "cloud:beige"), ("Work/", "🔥🔥"), ("Work/Plan", "🔥")] { assert!(!icon(at, i), "{at} {i}"); }
+    assert!(icon("Work/", "none"));
+    assert_eq!(kept(), None);
+}
+
 /// 锁定: a locked document, or anything in a locked folder, refuses every write with `locked`
 /// until unlocked; `ls` says which.
 #[test]

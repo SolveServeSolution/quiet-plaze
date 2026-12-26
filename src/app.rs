@@ -557,6 +557,7 @@ pub struct Workspace {
     /// The workspaces' menu open (`spaces`), and the dialog making or changing one.
     pub(crate) space_menu: Option<crate::spaces::Menu>,
     pub(crate) space_edit: Option<Layer<crate::spaces::Edit>>,
+    pub(crate) icon_pick: Option<Layer<crate::folder_tops::icon::Picker>>,
     /// A breadcrumb's "…" open: the crumbs it folds, where its menu hangs.
     pub crumb_menu: Option<(Vec<crate::folders::Crumb>, Point<Pixels>, Anchor)>,
     /// Moves and renames shown before they are on disk (`tree_writes.rs`).
@@ -906,6 +907,7 @@ impl Workspace {
             account_menu: None,
             space_menu: None,
             space_edit: None,
+            icon_pick: None,
             crumb_menu: None,
             tree_writes: Default::default(),
             window: window.window_handle(),
@@ -3140,7 +3142,7 @@ impl Workspace {
             }
         }).absolute().inset_0();
         // a dialog holds the keyboard while open (Esc and ↩ go to it, not to the editor behind)
-        self.dialog_focus.sync(self.export_md.is_some() || self.doc_info.is_some() || self.import_apps.is_some() || self.comments_page.is_some() || self.assets_page.is_some() || self.space_edit.is_some(), window, cx);
+        self.dialog_focus.sync(self.export_md.is_some() || self.doc_info.is_some() || self.import_apps.is_some() || self.comments_page.is_some() || self.assets_page.is_some() || self.space_edit.is_some() || self.icon_pick.is_some(), window, cx);
         let confirm = self.render_confirm(window, cx);
         let page_menus = self.render_page_menus(window, cx);
         let toast = crate::design::toast::toaster(window, cx);
@@ -3161,6 +3163,7 @@ impl Workspace {
         let export_md = self.export_md.as_ref().map(|l| l.view.clone());
         let import_apps = self.import_apps.as_ref().map(|l| l.view.clone());
         let space_edit = self.space_edit.as_ref().map(|l| l.view.clone());
+        let icon_pick = self.icon_pick.as_ref().map(|l| l.view.clone());
         let space_menu = self.render_space_menu(cx);
         // Only the note stands out: a white plane flush with the window's top,
         // right and bottom edges. The sidebar sits sunken on the window
@@ -3480,6 +3483,7 @@ impl Workspace {
             .children(export_md)
             .children(import_apps)
             .children(space_edit)
+            .children(icon_pick)
             .children(space_menu)
             .children(search)
             .children(resize_overlay)

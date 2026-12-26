@@ -315,6 +315,9 @@ pub fn menus(g: &mut Gallery, w: &mut Window, cx: &mut Cx) -> Div {
         .child(item("模式菜单（两行）", drop(g, ("modem", 0), Button::ghost("mode-b").label(mode).icon_end("chevron-down").has_popup(), modes, cx)))
         .child(item("工作区切换（侧栏顶上的一行）", { let g = cx.entity().downgrade(); let to: crate::spaces::OnAct = std::rc::Rc::new(move |_, _, cx| { let _ = g.update(cx, |g, cx| g.say("点了「工作区」", cx)); });
             crate::spaces::switcher(&crate::spaces::Row { id: String::new(), name: "工作".into(), color: 6, here: true, holds: false, only: false, company: false }, false, &Default::default(), &to).w(px(240.)) }));
+    let app = app.child(item("文件夹的图标（字形配色、表情；侧栏、标签页、搜索、移动到）", div().flex().items_center().gap(px(12.))
+        .children(fdl_core::store::ICON_GLYPHS.into_iter().enumerate().map(|(i, g)| crate::search::mark(&fdl_core::store::ICON_COLORS.get(i).map_or_else(|| g.to_string(), |c| format!("{g}:{c}")), 16.)))
+        .child(crate::search::mark("🔥", 16.))));
     // the 数据库's
     let k = ("opt", 0);
     let (name, slot) = OPTIONS[g.at(k)];

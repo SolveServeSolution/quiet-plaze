@@ -245,6 +245,9 @@ pub mod chip {
     fn of(c: &Chip) -> (Hsla, Hsla) { if dark() { (alpha(hex(c.2), c.3), hex(c.4)) } else { (hex(c.0), hex(c.1)) } }
     /// The `i`th colour (0–8), (fill, text).
     pub fn colors(i: usize) -> (Hsla, Hsla) { of(ALL[i]) }
+    /// `ALL`'s hues for a glyph on its own (a folder's icon): Tailwind's 500 / 600 in the light, the chips' text in the dark.
+    const MARKS: [u32; 9] = [0x155dfc, 0x5ea500, 0xd08700, 0xf54900, 0xff2056, 0xf6339a, 0xad46ff, 0x0092b8, 0x0084d1];
+    pub fn mark(i: usize) -> Hsla { hex(if dark() { ALL[i].4 } else { MARKS[i] }) }
     /// The grey option: `secondary` under `muted-foreground`.
     /// In the light its text a step darker than `muted-foreground` (#737373 read 4.35:1 on `secondary`).
     pub fn neutral() -> (Hsla, Hsla) { (super::color::secondary(), if dark() { super::color::muted_foreground() } else { hex(0x6b6b6b) }) }

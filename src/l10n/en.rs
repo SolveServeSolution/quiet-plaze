@@ -843,6 +843,7 @@ pub(super) fn diagnostic_for(message: &str, english: bool) -> String {
         ("「{}」已锁定，解锁后才能修改", "“{}” is locked. Unlock it to make changes."),
         ("单独打开的文件不能锁定", "A file opened on its own cannot be locked"),
         ("旧格式的文档库不能锁定", "A library in the old format cannot be locked"),
+        ("这个文件夹的格式太旧，不能设置图标", "This folder's format is too old to have an icon"),
         ("这个文件夹的格式太旧，不能整体锁定", "This folder's format is too old to lock as a whole"),
         ("未能设置文件的系统锁定标记：{}", "Could not set the file's system lock: {}"),
         ("未能取消文件的系统锁定标记：{}", "Could not clear the file's system lock: {}"),

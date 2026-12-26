@@ -384,6 +384,7 @@ impl Workspace {
             open_inside: self.entries.iter().any(|e| e.top == key && e.id != m.id && self.sidebar.read(cx).expanded.contains(&e.id)),
             history: crate::app::versions::folder_history_offered(key, cx),
             can_rename: self.store.can_rename_folder_top(key) && !(crate::platform::own_site() && level < fdl_core::remote::cloud::api::Level::Manage), keeps_name: self.store.folder_top_keeps_name(key),
+            icon: level >= fdl_core::remote::cloud::api::Level::Manage,
             sort_row: (!page && !missing).then(|| self.folder_sort_row("rr-sort", crate::l10n::text("排序"), m.sub, sub.clone(), cx)),
             copy: if missing { vec![] } else { crate::copy_path::items(&m.id, false, self.closes_row_menu(cx)) },
             lock: crate::lock_ui::lock_row("rr-lock", &m.id, &self.store, self.window),
@@ -454,6 +455,12 @@ impl Workspace {
             Act::Assets(k) => self.open_assets_page(k, window, cx),
             Act::History(k) => { close(self); self.folder_history(&k, window, cx) }
             Act::Rename(id) => { close(self); self.start_rename(&id, window, cx); }
+            Act::Icon(k) => {
+                close(self);
+                let view = cx.new(|cx| crate::folder_tops::icon::Picker::new(k.clone(), self.folder_name(&k), self.store.top_icon(&k), self.dialog_focus.handle.clone(), window, cx));
+                self.icon_pick = Some(self.layer_on(view, |w| &mut w.icon_pick, Self::icon_ask, window, cx));
+                cx.notify();
+            }
             Act::Reveal(path) => { close(self); cx.reveal_path(&path); cx.notify(); }
             Act::Zip(dir) => { close(self); cx.notify(); crate::folder_zip::export(&self.store, dir, window, cx) }
             Act::Spaces(k) => {
@@ -469,6 +476,24 @@ impl Workspace {
             Act::AddFolder => self.open_folder_dialog(window, cx),
             Act::CloudNewFolder => { self.sidebar_open = false; crate::cloud::ui::mobile::new_folder(cx); }
         }
+    }
+
+    fn icon_ask(&mut self, a: &crate::folder_tops::icon::Ask, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let crate::folder_tops::icon::Ask::Set { key, icon } = a else { return };
+        if let Err(e) = self.store.set_top_icon(key, icon.as_deref()) {
+            let msg = crate::lock_ui::message(&e).unwrap_or_else(|| crate::l10n::diagnostic(&format!("{e:#}")));
+            return self.show_toast_kind(ToastKind::Error, &msg, cx);
+        }
+        self.icon_changed(key, cx);
+        for peer in Self::other_workspaces(cx) { peer.update(cx, |w, cx| w.icon_changed(key, cx)); }
+    }
+
+    /// Top-level folder `key` has another icon: its row says so now.
+    fn icon_changed(&mut self, key: &str, cx: &mut Context<Self>) {
+        let (row, icon) = (crate::shared_store::top_row(key), self.store.top_icon(key));
+        if let Some(e) = self.entries.edit().iter_mut().find(|e| e.id == row) { e.icon = icon; }
+        cx.notify();
     }
 
     /// What the top of the tree is called where nothing names a top-level folder: the

@@ -640,8 +640,23 @@ pub(crate) fn file_glyph(m: &crate::store::Meta) -> &'static str {
     }
 }
 
+/// The icon a top-level folder's row was given (`store::ICON_GLYPHS`).
+pub(crate) fn folder_mark(e: &Entry) -> Option<&str> { e.icon.as_deref().filter(|_| crate::shared_store::top_of_row(&e.id).is_some()) }
+
+/// `mark`, a `folder_mark`, in a box of `size`: the glyph in its colour, or the emoji.
+pub(crate) fn mark(mark: &str, size: f32) -> AnyElement {
+    match crate::store::glyph_of(mark) {
+        Some((g, c)) => icon(g, size, ink(c)).flex_none().into_any_element(),
+        None => div().size(px(size)).flex_none().flex().items_center().justify_center().text_size(px(size * 0.875)).line_height(px(size)).child(mark.to_string()).into_any_element(),
+    }
+}
+
+/// A glyph's colour, by its place in `store::ICON_COLORS`.
+pub(crate) fn ink(c: Option<usize>) -> Hsla { c.map_or_else(Theme::icon, crate::design::chip::mark) }
+
 /// A result's icon: the page's emoji, or the page glyph.
 pub(crate) fn entry_icon(e: &Entry) -> Div {
+    if let Some(m) = folder_mark(e) { return div().flex_none().size(px(24.)).mr(px(10.)).flex().items_center().justify_center().child(mark(m, 18.)) }
     match &e.icon {
         _ if e.meta.named_by_file() => doc_icon_named(file_glyph(&e.meta)),
         // a folder (a top-level one too) has the sidebar's folder glyph, not a page's

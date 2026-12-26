@@ -548,7 +548,7 @@ impl SharedStore {
             let opened = inside.clone().map(|e| e.meta.opened).max().unwrap_or(0);
             let created = inside.map(|e| e.meta.created).filter(|c| *c > 0).min().unwrap_or(0);
             let meta = Meta { folder: Some(name.clone()), top_order: Some(i as u64 + 1), modified, created, opened, ..Default::default() };
-            entries.push(Entry { id: top_row(&key), meta, title: name, icon: None, body: Default::default(), props: None, reminders: vec![], links: vec![], note: None, top: key, tags: vec![], aliases: vec![] });
+            entries.push(Entry { id: top_row(&key), meta, title: name, icon: self.top_icon(&key), body: Default::default(), props: None, reminders: vec![], links: vec![], note: None, top: key, tags: vec![], aliases: vec![] });
         }
         entries
     }
@@ -862,6 +862,14 @@ impl SharedStore {
         let mut sh = self.0.borrow_mut();
         let Some(s) = sh.tops.store(key).filter(|s| s.view_only() != on) else { return false };
         match s.set_view_only(on) { Ok(()) => s.view_only() == on, Err(e) => { crate::logging::write(&format!("view only: {e:#}")); false } }
+    }
+    /// Top-level folder `key`'s own icon (`Store::top_icon`).
+    pub fn top_icon(&self, key: &str) -> Option<String> { self.0.borrow_mut().tops.store(key)?.top_icon() }
+    pub fn set_top_icon(&self, key: &str, icon: Option<&str>) -> Result<()> {
+        let mut sh = self.0.borrow_mut();
+        sh.tops.store(key).ok_or_else(no_folder)?.set_top_icon(icon)?;
+        sh.entries_gen += 1;
+        Ok(())
     }
     /// 锁定 / 解锁 `id`; a top-level folder's row, that folder as a whole.
     pub fn set_locked(&self, id: &str, on: bool) -> Result<()> {

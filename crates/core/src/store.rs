@@ -698,7 +698,9 @@ mod reid;
 mod guide_import;
 mod doc_assets;
 mod lock;
+mod icon;
 pub use lock::{Locked, LockedBy};
+pub use icon::{COLORS as ICON_COLORS, GLYPHS as ICON_GLYPHS, glyph_of};
 pub use across::Place;
 
 #[derive(Serialize, Deserialize)]

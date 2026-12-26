@@ -34,6 +34,7 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
   quiet duplicate ITEM [TITLE]           a copy beside it (\"TITLE 副本\")
   quiet pin|unpin ITEM…                  the sidebar's 置顶 list
   quiet lock|unlock ITEM…                锁定: no change to it (or in it) until unlocked
+  quiet icon FOLDER/ ICON|none           图标: a top-level folder's own (🔥, cloud:pink)
   quiet info ITEM                        文档信息: where, times, 字数, size
   quiet props DOC [--icon E] [--cover FILE] [--width W] [--reading on|off] [--refs on|off] …
   quiet convert DOC --to md|doc [--force]   转换为 Markdown / Quiet 文档
@@ -882,6 +883,16 @@ read-only (macOS: locked) for other programs. `ls --json` says `locked`.
 
   quiet lock 工作/合同
   quiet unlock 工作/"),
+    (&["icon"], "quiet icon FOLDER/ ICON|none
+
+图标: a top-level folder's own icon in the sidebar (on a server, a collection's).
+ICON is one emoji, or a glyph with or without a colour. It syncs with the folder.
+Glyphs: collection, folder, cloud, palette, cap, bag, server, star, globe, board,
+code. Colours: blue, lime, yellow, orange, rose, pink, purple, cyan, sky.
+
+  quiet icon 工作/ 🔥
+  quiet icon Work/ cloud:pink
+  quiet icon Work/ none"),
     (&["telemetry"], "quiet telemetry [on|off|status]
 
 quiet counts how often its commands run: per day, how many ran and failed and

@@ -1,6 +1,8 @@
 //! The top-level folders as the sidebar draws them: a top-level folder's row menu (its "…" or a
 //! right-click), the sidebar and the main area with none open. What a row does is the window's:
 //! it asks through [`Act`] (`app/session/top_folders.rs`). See docs/design/workspaces.md.
+pub(crate) mod icon;
+
 use crate::design::{MenuItem, MenuSeparator, Popover};
 use crate::l10n::tr;
 use crate::shell::OpenIn;
@@ -30,6 +32,8 @@ pub(crate) struct Menu {
     pub(crate) history: bool,
     pub(crate) can_rename: bool,
     pub(crate) keeps_name: bool,
+    /// 图标… offered
+    pub(crate) icon: bool,
     /// 排序 (none from its page's "…") and what else the window puts in: 复制路径, 锁定, cloud sync's rows
     pub(crate) sort_row: Option<MenuItem>,
     pub(crate) copy: Vec<MenuItem>,
@@ -64,6 +68,8 @@ pub(crate) enum Act {
     Assets(String),
     History(String),
     Rename(String),
+    /// 图标…: the dialog that picks its icon ([`icon`])
+    Icon(String),
     Reveal(PathBuf),
     Zip(PathBuf),
     /// 工作区…: which hold it, in a menu where this one hung
@@ -85,7 +91,7 @@ fn ask(to: &OnAct, a: Act) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'sta
 /// The row menu of `m`, at its place; `on_move` shuts its 排序 submenu when the pointer leaves for elsewhere.
 pub(crate) fn menu(m: Menu, on_move: impl Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static, to: &OnAct) -> AnyElement {
     let row = |id: &'static str, glyph: &'static str, label: &'static str| MenuItem::new(id).icon(glyph).label(label);
-    let Menu { key, id, name, path, missing, create, page, open_inside, history, can_rename, keeps_name, sort_row, copy, lock, cloud, spaces, elsewhere, rule, held, pos, corner } = m;
+    let Menu { key, id, name, path, missing, create, page, open_inside, history, can_rename, keeps_name, icon, sort_row, copy, lock, cloud, spaces, elsewhere, rule, held, pos, corner } = m;
     let (out, keys) = (to.clone(), to.clone());
     let mut menu = Popover::new("top-row-menu").menu().w(px(crate::design::menu_w::SM))
         .on_mouse_down_out(move |ev: &MouseDownEvent, window, cx| { if crate::folder_page::in_sort_sub(ev.position) { return } out(Act::Close, window, cx); })
@@ -118,6 +124,7 @@ pub(crate) fn menu(m: Menu, on_move: impl Fn(&MouseMoveEvent, &mut Window, &mut 
             .when(can_rename, |m| m.child(row("rr-rename", "pen-line", tr("重命名", "Rename")).description(tr("改的是磁盘上的文件夹", "Renames the folder on disk")).on_click(ask(to, Act::Rename(id.clone())))))
             // A folder the system names, or a preview's own: in sight, greyed, saying why.
             .when(keeps_name, |m| m.child(row("rr-rename", "pen-line", tr("重命名", "Rename")).disabled(true).description(tr("这个文件夹保持原名", "This folder keeps its name"))))
+            .when(icon, |m| m.child(row("rr-icon", "palette", tr("图标…", "Icon…")).on_click(ask(to, Act::Icon(key.clone())))))
             // 文件夹级排序: how its top level sorts, as a folder's row has it; not in its page's "…",
             // where 显示 › 仅此文件夹 is the same thing
             .children(sort_row)

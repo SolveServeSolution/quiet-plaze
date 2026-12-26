@@ -920,6 +920,7 @@ pub(crate) fn weight3(mut d: Div) -> Div {
 
 /// A document's icon: its emoji, or the monochrome page glyph.
 pub(crate) fn entry_icon(e: &Entry) -> AnyElement {
+    if let Some(m) = crate::search::folder_mark(e) { return div().mr(px(13.)).flex_none().child(crate::search::mark(m, 22.)).into_any_element() }
     if e.meta.folder.is_some() && e.note.is_none() { return icon("folder", 22., Theme::icon()).mr(px(13.)).into_any_element(); }
     match &e.icon {
         _ if e.meta.named_by_file() => crate::search::doc_icon_named(crate::search::file_glyph(&e.meta)).mr(px(12.)).into_any_element(),

@@ -75,6 +75,7 @@ pub(crate) enum Pending {
     Pin { id: String, on: bool },
     /// 锁定 / 解锁 a document or folder (`top`: the top-level folder `id` names as a whole).
     Lock { id: String, top: bool, on: bool },
+    Icon { top: String, icon: Option<String> },
     /// 创建副本: beside it, under `title`.
     Duplicate { id: String, title: String },
     Untrash { top: String, id: String, title: String },
@@ -563,6 +564,7 @@ impl Session {
             "mkdir" => self.mkdir(a),
             "rename" | "mv" | "trash" | "pin" | "unpin" | "duplicate" => self.entry_op(op, a),
             "lock" | "unlock" => self.lock_op(op == "lock", a),
+            "icon" => self.icon_op(a),
             "templates" => self.templates(a),
             "template_new" => self.template_new(a),
             "template_save" => self.template_save(a),
@@ -1322,6 +1324,10 @@ impl Session {
                     self.refresh();
                     report.push(json!({ "path": path, "action": if on { "locked" } else { "unlocked" } }));
                 }
+                Pending::Icon { top, icon } => {
+                    self.lib(&top)?.set_top_icon(icon.as_deref()).map_err(crate::fail::Fail::from)?;
+                    report.push(json!({ "path": self.full_path(&top, ""), "action": if icon.is_some() { "icon set" } else { "icon removed" } }));
+                }
                 Pending::FromTemplate { id, top, folder, title } => {
                     let from = self.entry_by_id(&id).map(|e| self.label(e)).unwrap_or_default();
                     let parent = self.folder_in(&top, folder.as_deref().unwrap_or(""))?;
@@ -1474,6 +1480,7 @@ impl Session {
             Pending::Untrash { title, .. } => json!({ "path": title, "action": "would restore from trash" }),
             Pending::Pin { id, on } => json!({ "path": rel(id), "action": if *on { "would pin" } else { "would unpin" } }),
             Pending::Lock { id, top, on } => json!({ "path": if *top { self.full_path(id, "") } else { rel(id) }, "action": if *on { "would lock" } else { "would unlock" } }),
+            Pending::Icon { top, icon } => json!({ "path": self.full_path(top, ""), "action": if icon.is_some() { "would set the icon" } else { "would remove the icon" } }),
             Pending::Duplicate { id, title } => json!({ "path": rel(id), "action": "would duplicate", "to": title }),
             Pending::FromTemplate { id, top, folder, title } => json!({ "path": rel(id), "action": "would make from template", "to": self.full_path(top, folder.as_deref().unwrap_or("")), "title": title }),
             Pending::SaveTemplate { id } => json!({ "path": rel(id), "action": "would save as template" }),
