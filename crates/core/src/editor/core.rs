@@ -2335,18 +2335,39 @@ impl Core {
         self.sel = Selection::caret(Pos::new(id, end));
     }
 
-    /// 卡片视图 / 预览视图 of a mention: it moves out of its paragraph into a 嵌入 right after
-    /// it (taking the paragraph's place when nothing else is left in it), as `inline_to_file`.
+    /// The link to a Google file around `p`: where its words are, and its address.
+    pub fn google_link_at(&self, p: Pos) -> Option<(Range<usize>, String)> {
+        if p.block == TITLE { return None }
+        let mut out: Option<(Range<usize>, String)> = None;
+        for (r, m) in self.text_of(p.block)?.spans() {
+            match (&mut out, &m.link) {
+                (Some((o, u)), Some(l)) if o.end == r.start && u == l => o.end = r.end,
+                (Some((o, _)), _) if o.contains(&p.offset) => break,
+                _ => out = m.link.clone().map(|l| (r, l)),
+            }
+        }
+        out.filter(|(r, u)| r.contains(&p.offset) && crate::model::google_doc::parse(u).is_some())
+    }
+
+    /// 卡片视图 / 预览视图 of a mention, or of a link to a Google file: it moves out of its paragraph
+    /// into a 嵌入 right after it (taking the paragraph's place when nothing else is left in it), as
+    /// `inline_to_file`.
     pub fn inline_to_embed(&mut self, p: Pos, view: crate::model::FileView) -> Option<BlockId> {
         if p.block == TITLE { return None }
-        let link = self.doc_link_at(p)?;
+        let (range, nb) = match self.doc_link_at(p) {
+            Some(link) => (p.offset..p.offset + EQUATION.len(), crate::docxml::embed_block(link, view)),
+            None => {
+                let (r, url) = self.google_link_at(p)?;
+                let title = self.text_of(p.block)?.text[r.clone()].replace(['\n', '\u{fffc}'], " ");
+                (r, crate::docxml::google_embed(&url, &title, view))
+            }
+        };
         self.checkpoint(EditKind::Other);
         self.break_coalescing();
         let t = self.text_mut(p.block)?;
-        t.replace(p.offset..p.offset + EQUATION.len(), &RichText::default());
+        t.replace(range, &RichText::default());
         let b = self.block(p.block)?;
         let empty = matches!(b.kind, BlockKind::Text) && b.text.text.trim().is_empty() && b.children.is_empty();
-        let nb = crate::docxml::embed_block(link, view);
         let id = if empty {
             let b = self.block_mut(p.block)?;
             (b.kind, b.text) = (nb.kind, nb.text);

@@ -546,7 +546,10 @@ impl Editor {
         let first = *rects.first()?;
         let union = rects.iter().skip(1).fold(first, |a, b| a.union(b));
         let view_top = self.list.viewport_bounds().top();
-        let x = union.center().x - px(CARD_W / 2.);
+        // a link to a Google file: its 卡片视图 and 预览视图, as an @文档's
+        let views = !self.read_only && self.core.google_link_at(Pos::new(lr.0, lr.1.start)).is_some();
+        let wide = if views { 64. } else { 0. };
+        let x = union.center().x - px((CARD_W + wide) / 2.);
         let above = first.top() - px(7. + CARD_H) >= view_top;
         let (pos, corner) = if above { (point(x, first.top() - px(7.)), Anchor::BottomLeft) } else { (point(x, union.bottom() + px(7.)), Anchor::TopLeft) };
         let btn = |id: &'static str, ic: &'static str, on: bool| {
@@ -563,7 +566,7 @@ impl Editor {
             Popover::new("link-card-more")
                 .menu()
                 .absolute()
-                .left(px(CARD_MORE_X - 9.))
+                .left(px(CARD_MORE_X + wide - 9.))
                 .top(px(8. + 24. + 2.))
                 .w(px(SUBMENU_W))
                 .on_hover(cx.listener(|e, h: &bool, _, cx| e.card_over(2, *h, cx)))
@@ -583,7 +586,7 @@ impl Editor {
         let el = Popover::new("link-card")
             .relative()
             .h(px(CARD_H))
-            .w(px(CARD_W))
+            .w(px(CARD_W + wide))
             .p(px(8.))
             .flex()
             .items_center()
@@ -612,6 +615,13 @@ impl Editor {
                     .tip_above(crate::l10n::text("移除链接"), None)
                     .on_click(cx.listener(move |e, _, window, cx| e.remove_link(remove.clone(), window, cx))),
             )
+            .when(views, |d| d.children([("lc-card", "view-card", "卡片视图", FileView::Card), ("lc-preview", "view-preview", "预览视图", FileView::Preview)].map(|(id, ic, tip, view)| {
+                let p = Pos::new(lr.0, lr.1.start);
+                btn(id, ic, false).tip_above(crate::l10n::text(tip), None).on_click(cx.listener(move |e, _, window, cx| {
+                    e.hide_link_card(cx);
+                    e.mention_to_embed(p, view, window, cx);
+                }))
+            })))
             .child(Separator::new().vertical().ml(px(8.)).h(px(18.)))
             .child(
                 btn("lc-more", "layout-grid", more)

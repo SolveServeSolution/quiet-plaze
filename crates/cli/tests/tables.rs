@@ -450,3 +450,30 @@ fn table_commands_have_help() {
     let h = ok(&lib, &["help", "table"]);
     for want in ["--where", "--view", "--stats", "--as csv|md", "table field add", "table field change", "table view set", "table new", "table import", "--create-fields", "table update DOC --where"] { assert!(h.contains(want), "help table lacks {want}"); }
 }
+
+#[test]
+fn a_business_file_from_lead_to_payment() {
+    let lib = library();
+    ok(&lib, &["biz", "new", "Shop"]);
+    ok(&lib, &["table", "add", "Shop", "--table", "Leads", "--set", "Name=Ann", "--set", "Company name=Acme", "--set", "Estimated value=500"]);
+    ok(&lib, &["table", "add", "Shop", "--table", "Catalog", "--set", "Name=Hour", "--set", "Unit price=100"]);
+    let row = |table: &str| json(&lib, &["table", "Shop", "--table", table])["rows"][0].clone();
+    let step = |act: &str, row: &str| json(&lib, &["biz", act, "Shop", row])["row"].as_str().unwrap().to_string();
+    let deal = step("convert", row("Leads")["_id"].as_str().unwrap());
+    let quote = step("quote", &deal);
+    let early = quiet(&lib, &["biz", "order", "Shop", &quote]);
+    assert!(!early.status.success() && String::from_utf8_lossy(&early.stderr).contains("line"), "nothing on it yet, and it says what can be done");
+    ok(&lib, &["biz", "line", "Shop", &quote, "--item", "hour"]);
+    let invoice = step("invoice", &step("order", &quote));
+    step("issue", &invoice);
+    assert_eq!(json(&lib, &["biz", "Shop"])["outstanding"], 107.);
+    step("pay", &invoice);
+    assert_eq!((row("Invoices")["Payment"].clone(), json(&lib, &["biz", "Shop"])["outstanding"].clone()), ("Paid".into(), 0.0.into()));
+    let page = ok(&lib, &["biz", "print", "Shop", &invoice]);
+    assert!(page.starts_with("# Invoice INV-1") && page.contains("Acme") && page.contains("฿107.00"), "{page}");
+    // the example, and a file that is not one
+    ok(&lib, &["biz", "new", "Demo", "--sample"]);
+    assert!(ok(&lib, &["biz", "Demo"]).contains("overdue invoice: "));
+    ok(&lib, &["new", "Plain", "--kind", "table", "--fields", "A"]);
+    assert!(!quiet(&lib, &["biz", "Plain"]).status.success());
+}

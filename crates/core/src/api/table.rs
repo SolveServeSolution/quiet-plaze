@@ -4,6 +4,7 @@ pub use crate::table::{Base, BaseOp, Cond, DateFmt, DateRef, Field, FieldId, Fie
 pub use crate::table::ops::{Dirty, Doc, Op};
 pub use crate::table::{DEFAULT_WIDTH, MIN_WIDTH, OptId, PRIMARY_WIDTH, Record, RowHeight, ViewId};
 
+pub mod biz { pub use crate::table::biz::{Act, acts, add_line, base, document, id, is, kpis, lines_of, run, sample}; }
 pub mod csv { pub use crate::table::csv::{export, import, parse, parse_clipboard, to_markdown, write}; }
 pub mod fill { pub use crate::table::fill::Fill; }
 #[cfg(any(not(target_family = "wasm"), feature = "web-sqlite"))]

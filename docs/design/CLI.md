@@ -196,6 +196,7 @@
 | 文件操作撤销 | ⌘Z 撤销移动、删除 | `--dry-run`、`untrash`、`history`/`restore` | 只属于界面（撤销栈在窗口里） |
 | 数据表 | 行、字段、视图、筛选排序分组、统计、导入导出 | `quiet table …` | 有 |
 | 数据表 | 复制记录、拖动记录、复制字段 | `quiet table duplicate`、`quiet table move`、`quiet table field duplicate` | 有 |
+| 客户与业务 | 新建、总览的数字、记录的下一步、生成单据 | `quiet biz new`、`quiet biz DOC`、`quiet biz convert\|quote\|order\|invoice\|pay…`、`quiet biz print` | 有 |
 | 画板 | 列出、加、删元素，导出 SVG | `quiet board`、`board add\|rm`、`quiet export BOARD --to F.svg` | 有 |
 | 画板 | 移动、颜色、透明度、链接、锁定 | `quiet board set`、`board lock\|unlock` | 有 |
 | 画板 | 复制、图层、组合、对齐、分布、翻转 | `quiet board duplicate\|front\|back\|forward\|backward\|group\|ungroup\|align\|distribute\|flip` | 有 |
@@ -227,6 +228,7 @@
 | `assets` / `assets_clean` | `unused`：`[{path, size}]` |
 | `version_*` | `path`；`version_copy` 提交后在 `changes` 里给出新文档 |
 | `table_duplicate` / `table_move` / `table_field_duplicate` | `src`；`added`（行 id）/ `moved`、`changed` / `added`（字段名）、`type` |
+| `biz` / `biz_act` / `biz_print` | `src`、各项数字 / `src`、`act`、`table`、`row`（做出或改动的行）、`title` / `title`、`text`（Markdown） |
 | `board_act` / `board_set` | `path`、`action`、`changed`、`added`（复制出的元素 id）、`group` / `path`、`set`、`changed` |
 
 底层操作 `load`（`quiet call load`，返回文档的路径、标题、rev 等，脚本里的 `lib.doc` 用它把文档载入脚本）和 `quiet open`（在应用里打开）是两回事。`load` 原来叫 `open`，2026-11-27 改名，免得和 `quiet open` 混淆。旧名 `open` 作为别名保留一个版本：`quiet call open`、`lib.call("open")` 仍可用，help 里不再列出，每次调用在 stderr 提示改用 `load`，下一个版本删除。`quiet open` 不经过 `Session::call`，脚本和 MCP 里也没有它：在应用里开窗口不该在沙箱脚本里发生。

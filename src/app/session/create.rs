@@ -102,13 +102,14 @@ impl Workspace {
         cx.notify();
     }
 
-    /// 新建 › 数据库: a standalone `.sqlite` file in `parent`, opened at once.
-    pub(crate) fn create_table(&mut self, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    /// 新建 › 数据库 (or 客户与业务, `business`): a standalone `.sqlite` file in `parent`, opened at once.
+    pub(crate) fn create_table(&mut self, business: bool, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.shut_create_menu(cx);
         let p = parent.clone();
-        if !self.save_before(cx, move |w, window, cx| w.create_table(p.clone(), window, cx)) { return; }
+        if !self.save_before(cx, move |w, window, cx| w.create_table(business, p.clone(), window, cx)) { return; }
         let file_before = self.store.track_file_changes();
-        match self.store.create_table_in(crate::l10n::text("未命名数据库"), &crate::table::blank_base(), parent.as_deref()) {
+        let (name, base) = if business { (crate::l10n::text("客户与业务"), crate::table::biz::base()) } else { (crate::l10n::text("未命名数据库"), crate::table::blank_base()) };
+        match self.store.create_table_in(name, &base, parent.as_deref()) {
             Ok(id) => {
                 self.search_open = false;
                 self.doc_info = None;
@@ -151,7 +152,8 @@ impl Workspace {
         match make {
             Make::Doc => self.create_doc(false, parent, window, cx),
             Make::Markdown => self.create_doc(true, parent, window, cx),
-            Make::Table => self.create_table(parent, window, cx),
+            Make::Table => self.create_table(false, parent, window, cx),
+            Make::Business => self.create_table(true, parent, window, cx),
             Make::Board => self.create_board(parent, window, cx),
             Make::Folder => self.new_folder(parent, window, cx),
         }

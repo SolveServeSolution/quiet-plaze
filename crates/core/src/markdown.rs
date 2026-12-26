@@ -542,6 +542,7 @@ impl Writer<'_> {
             // 嵌入: Obsidian's `![[…]]` as read, else the mention as a link with `!` before it
             BlockKind::Embed { .. } => match b.embed_target() {
                 Some(crate::model::EmbedTarget::Wiki(_)) => b.text.text.trim().to_string(),
+                Some(crate::model::EmbedTarget::Google(url, _)) => format!("![{}]({url})", escape(&b.text.text)),
                 Some(crate::model::EmbedTarget::Doc(l)) => format!("![[{}]]", l.title.replace(['[', ']', '|', '#'], " ").trim()),
                 None => text,
             },
@@ -1204,6 +1205,18 @@ pub fn wiki_page_embeds(blocks: &mut [Block]) {
         if !matches!(ext.as_str(), "" | "md" | "excalidraw") && !name.to_ascii_lowercase().ends_with(".excalidraw.md") { continue }
         b.kind = BlockKind::Embed { view: FileView::Preview, height: None };
         b.text = RichText::plain(b.text.text.trim());
+    }
+}
+
+/// On reading a library's Markdown page: a paragraph that is just `![title](link)` to a Google Docs,
+/// Sheets or Slides file (Obsidian's way to show a web page in a note) is a 嵌入 of it.
+pub fn google_embeds(blocks: &mut [Block]) {
+    for b in blocks.iter_mut() {
+        google_embeds(&mut b.children);
+        let BlockKind::Image { src, caption, .. } = &b.kind else { continue };
+        if crate::model::google_doc::parse(src).is_none() { continue }
+        let e = crate::docxml::google_embed(src, caption.as_deref().unwrap_or_default(), FileView::Preview);
+        (b.kind, b.text, b.align) = (e.kind, e.text, e.align);
     }
 }
 
@@ -4053,6 +4066,21 @@ mod tests {
         let link = InlineDocLink { id: "w".into(), title: "周报 [1]".into() };
         let e = Document { blocks: vec![crate::docxml::embed_block(link, FileView::Card)], ..parse_file("", "t", None) };
         assert_eq!(write_file(&e, "", None).trim(), "![[周报  1]]");
+    }
+
+    /// A Google file shown in a page: `![title](link)` alone in its paragraph, written back as it was.
+    #[test]
+    fn google_embeds_read_and_write_back() {
+        let url = "https://docs.google.com/spreadsheets/d/1AbC_dEf-GhIjKlMnOpQrStUvWxYz012345/edit#gid=7";
+        let src = format!("intro\n\n![Q4 预算]({url})\n\n[plain]({url})\n\n![pic](https://example.com/a.png)\n");
+        let mut d = parse_file(&src, "t", None);
+        google_embeds(&mut d.blocks);
+        assert_eq!(d.blocks.iter().map(|b| matches!(b.kind, BlockKind::Embed { view: FileView::Preview, .. })).collect::<Vec<_>>(), [false, true, false, false]);
+        assert!(matches!(d.blocks[1].embed_target(), Some(EmbedTarget::Google(u, g)) if u == url && g.kind == crate::model::google_doc::Kind::Sheets), "{:?}", d.blocks[1]);
+        assert_eq!(write_file(&d, "", None), src);
+        assert_eq!(write_file_with(&d, "", &Options { original: Some(&src), ..Default::default() }).text, src);
+        d.blocks[0] = Block::text("first");
+        assert_eq!(write_file_with(&d, "", &Options { original: Some(&src), ..Default::default() }).text, src.replace("intro", "first"));
     }
 
     #[test]

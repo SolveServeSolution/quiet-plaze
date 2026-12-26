@@ -14,6 +14,7 @@
 
 pub mod style;
 
+mod business;
 mod cell;
 mod editors;
 mod fields;
@@ -574,6 +575,8 @@ pub struct TableView {
     pub(crate) bar_thumbs: [Rc<crate::design::scroll::Thumb>; 2],
     /// 文件夹表: a change to a column that rewrites pages, asked about (`pages_ask`).
     pub(crate) pages_ask: Option<pages_ask::PagesAsk>,
+    /// A CRM & ERP file on its 总览, not on a table (`business`).
+    pub(crate) overview: bool,
     _refresh: Task<()>,
     _subs: Vec<Subscription>,
 }
@@ -638,14 +641,17 @@ impl TableView {
         };
         // a file's own pane opens on the view it was left on (one since deleted: `sync` finds the first)
         let path = state.read(cx).path.clone();
-        let view = standalone.then(|| cx.default_global::<Hub>().1.get(&path).copied()).flatten().unwrap_or(view);
+        let left = standalone.then(|| cx.default_global::<Hub>().1.get(&path).copied()).flatten();
+        let view = left.unwrap_or(view);
+        // a CRM & ERP file has several tables: the view says which
+        let table = state.read(cx).doc.base.tables.iter().find(|t| t.view(view).is_some()).map_or(table, |t| t.id);
         TableView {
             state, focus: cx.focus_handle(), table, view, full, standalone, height: shown.height,
             result: Default::default(), tops: Default::default(), order: Default::default(), row_of: Default::default(), result_key: (u64::MAX, 0, 0, 0, 0),
             sel: None, rows_sel: HashSet::new(), col_sel: vec![], editing: None, input, aux, scroll: point(0., 0.),
             body: Rc::new(Cell::new(Bounds::default())), lanes: Cell::new((0., 0.)), drag: None, filled: None, popup: None, dropdown: None, rename: None,
             expanded: None, record: Default::default(), notes: Default::default(), find: None, find_input,
-            grip_hover: None, slide: Default::default(), fit_lines: HashMap::new(), anchors: Default::default(), popup_corner: None, popup_from: None, bar_thumbs: Default::default(), pages_ask: None, _refresh: refresh, _subs: subs,
+            grip_hover: None, slide: Default::default(), fit_lines: HashMap::new(), anchors: Default::default(), popup_corner: None, popup_from: None, bar_thumbs: Default::default(), pages_ask: None, overview: standalone && left.is_none(), _refresh: refresh, _subs: subs,
         }
     }
 
@@ -928,6 +934,24 @@ impl TableView {
     }
 }
 
+impl TableView {
+    /// The whole pane's table: `inside` on a sheet in `root`.
+    fn sheet(&self, root: Stateful<Div>, inside: Div) -> Stateful<Div> {
+        // a sheet of its own under the page's header: squircle corners and a 0.5pt hairline
+        // (as a folder page's cards), set in from the pane's edges by the header's own margin round
+        // its buttons (8pt): below them on top, so the sheet starts at the header's foot
+        const GAP: f32 = crate::design::PAGE_INSET;
+        const RADIUS: f32 = SHEET_R;
+        // A folder page's document cards' shadow (`design::shadow::sheet`), not cast down but all round
+        let around: Vec<BoxShadow> = crate::design::shadow::sheet().into_iter().map(|mut s| { s.offset = point(px(0.), px(0.)); s }).collect();
+        root.px(px(GAP)).pb(px(GAP)).child(div().relative().flex_1().min_h_0()
+            .child(div().absolute().inset_0().rounded(px(RADIUS)).shadow(around))
+            .child(crate::ui::squircle_surface(RADIUS, Theme::bg_body()).absolute().inset_0())
+            .child(div().absolute().inset_0().rounded(px(RADIUS)).overflow_hidden().flex().flex_col().child(inside))
+            .child(crate::ui::squircle_outline(RADIUS, 0.5, crate::theme::Theme::line_sheet())))
+    }
+}
+
 impl Render for TableView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync(cx);
@@ -965,6 +989,11 @@ impl Render for TableView {
             let rows = self.tops.last().copied().unwrap_or(0.) + add_row_h();
             self.scroll.y = self.scroll.y.min((rows - rows.min(INLINE_MAX_ROWS_H)).max(0.));
         }
+        let business = business::on(self, base);
+        if business && self.overview {
+            return self.sheet(root, div().flex_1().min_h_0().flex().flex_col().child(business::tabs(self, base, cx)).child(business::overview(self, base, cx)))
+                .children(menus::dropdown(self, cx)).into_any_element();
+        }
         let main = match v.kind { ViewKind::Kanban => views::board(self, t, v, cx), ViewKind::Gantt => views::timeline(self, base, t, v, cx), _ => grid::render(self, base, t, v, window, cx) };
         let side = self.expanded.and_then(|r| t.record(r)).map(|r| record::render(self, base, t, v, r, window, cx));
         let body = div().flex_1().min_h_0().flex()
@@ -976,18 +1005,7 @@ impl Render for TableView {
         // name; its tools only while the pointer is over the table), no frame
         // around the block, and as tall as its rows. Full pane: the whole chrome.
         let root = if self.full {
-            // a sheet of its own under the page's header: squircle corners and a 0.5pt hairline
-            // (as a folder page's cards), set in from the pane's edges by the header's own margin round
-            // its buttons (8pt): below them on top, so the sheet starts at the header's foot
-            const GAP: f32 = crate::design::PAGE_INSET;
-            const RADIUS: f32 = SHEET_R;
-            // A folder page's document cards' shadow (`design::shadow::sheet`), not cast down but all round
-            let around: Vec<BoxShadow> = crate::design::shadow::sheet().into_iter().map(|mut s| { s.offset = point(px(0.), px(0.)); s }).collect();
-            root.px(px(GAP)).pb(px(GAP)).child(div().relative().flex_1().min_h_0()
-                .child(div().absolute().inset_0().rounded(px(RADIUS)).shadow(around))
-                .child(crate::ui::squircle_surface(RADIUS, Theme::bg_body()).absolute().inset_0())
-                .child(div().absolute().inset_0().rounded(px(RADIUS)).overflow_hidden().flex().flex_col().child(menus::bar(self, t, v, cx)).child(body))
-                .child(crate::ui::squircle_outline(RADIUS, 0.5, crate::theme::Theme::line_sheet())))
+            self.sheet(root, div().flex_1().min_h_0().flex().flex_col().when(business, |d| d.child(business::tabs(self, base, cx))).child(menus::bar(self, t, v, cx)).child(body))
         } else {
             let rows = self.tops.last().copied().unwrap_or(0.) + add_row_h();
             let h = if views::is_grid(v.kind) { INLINE_HEAD_H + header_h() + rows.min(INLINE_MAX_ROWS_H) + 2. + self.lanes.get().1 } else { INLINE_HEAD_H + views::block_h(self, v.kind) + 2. };

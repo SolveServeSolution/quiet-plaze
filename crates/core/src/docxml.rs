@@ -557,10 +557,10 @@ fn parse_block_inner(e: &Element, out: &mut Vec<Block>) {
         "table" => Block::new(BlockKind::Table(parse_table(e)), RichText::default()),
         "source" => Block::new(BlockKind::File(file_of(e, FileView::Card)), RichText::default()),
         // 嵌入 (#831): an @文档 mention shown as a card or a preview
-        "figure" if figure_cite(e).is_some() => {
+        "figure" if figure_cite(e).or_else(|| figure_google(e)).is_some() => {
             let view = if e.attr("view-type").is_some_and(|v| v.eq_ignore_ascii_case("preview")) { FileView::Preview } else { FileView::Card };
             let height = e.attr("height").and_then(|h| h.parse::<f32>().ok()).filter(|h| h.is_finite() && *h > 0.);
-            Block::new(BlockKind::Embed { view, height }, inline_text(std::slice::from_ref(&Node::El(figure_cite(e).unwrap_or(e).clone()))))
+            Block::new(BlockKind::Embed { view, height }, inline_text(std::slice::from_ref(&Node::El(figure_cite(e).or_else(|| figure_google(e)).unwrap_or(e).clone()))))
         }
         "figure" if figure_source(e).is_some() => {
             let view = if e.attr("view-type").is_some_and(|v| v.eq_ignore_ascii_case("preview")) { FileView::Preview } else { FileView::Card };
@@ -801,6 +801,23 @@ pub fn embed_block(link: InlineDocLink, view: FileView) -> Block {
     let mut t = RichText::default();
     t.push(crate::model::EQUATION, Marks { inline: Some(to_inline(InlineKind::DocLink(link))), ..Default::default() });
     Block::new(BlockKind::Embed { view, height: None }, t)
+}
+
+/// A 嵌入 of the Google file at `url`, called `title` (its address when it has none).
+pub fn google_embed(url: &str, title: &str, view: FileView) -> Block {
+    let mut t = RichText::default();
+    let title = title.trim();
+    t.push(if title.is_empty() { url } else { title }, Marks { link: Some(url.to_string()), ..Default::default() });
+    Block::new(BlockKind::Embed { view, height: None }, t)
+}
+
+/// The link to a Google file that is all a `<figure>` holds (嵌入).
+fn figure_google(e: &Element) -> Option<&Element> {
+    match e.children.as_slice() {
+        [Node::El(a)] if a.name == "a" && a.attr("href").is_some_and(|h| crate::model::google_doc::parse(h).is_some())
+            && matches!(a.children.as_slice(), [Node::Text(t)] if !t.trim().is_empty()) => Some(a),
+        _ => None,
+    }
 }
 
 /// The `<cite type="doc">` of a `<figure>` (嵌入).

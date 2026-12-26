@@ -587,12 +587,21 @@ fn more_step(c: &mut Core, rng: &mut Rng, base: &mut Core) -> String {
                     _ => { c.embed_to_inline(id); format!("embed_to_inline({id:?})") }
                 };
             }
+            let v = *rng.pick(&[FileView::Card, FileView::Preview]);
+            // … and a link to a Google file, the same way
+            if rng.chance(40) {
+                let gs: Vec<Pos> = visible(c, |_| true).into_iter().flat_map(|id| c.text_of(id).into_iter().flat_map(move |t| t.spans().filter(|(r, m)| !r.is_empty() && m.link.as_deref().is_some_and(|l| crate::model::google_doc::parse(l).is_some())).map(move |(r, _)| Pos::new(id, r.start)).collect::<Vec<_>>())).collect();
+                let Some(&p) = gs.get(rng.below(gs.len().max(1))) else {
+                    c.paste_markdown("[预算 Q4](https://docs.google.com/spreadsheets/d/1AbC_dEf-GhIjKlMnOpQrStUvWxYz012345/edit#gid=7)");
+                    return "paste_markdown(google)".into();
+                };
+                return format!("inline_to_embed({p:?}, {v:?}) = {:?}", c.inline_to_embed(p, v));
+            }
             let ps = objects(c, |k| matches!(k, InlineKind::DocLink(_)));
             let Some(&p) = ps.get(rng.below(ps.len().max(1))) else {
                 c.insert_doc_link(&InlineDocLink { id: "../工作/周报.xml".into(), title: "周报".into() });
                 return "insert_doc_link".into();
             };
-            let v = *rng.pick(&[FileView::Card, FileView::Preview]);
             format!("inline_to_embed({p:?}, {v:?}) = {:?}", c.inline_to_embed(p, v))
         }
         6 => {

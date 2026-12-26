@@ -71,6 +71,15 @@ pub fn text(op: &str, v: &Value) -> String {
             o += "back:\n";
             for l in list(v, "back") { o += &format!("  ← {}  {}\n", s(l, "from"), l["text"].as_array().map(|t| t.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" / ")).unwrap_or_default()); }
         }
+        "biz" => {
+            let n = |k: &str| format!("{:.2}", v[k].as_f64().unwrap_or(0.));
+            o += &format!("{}\n", s(v, "src"));
+            for k in ["open_pipeline", "weighted_forecast", "won_this_month", "invoiced_this_month", "collected_this_month", "expenses_this_month", "net_cash_this_month", "outstanding"] { o += &format!("{:<22} {}\n", k.replace('_', " "), n(k)); }
+            for x in list(v, "stages") { o += &format!("  {:<20} {:>3}  {}\n", s(x, "stage"), s(x, "deals"), s(x, "amount")); }
+            for (k, name) in [("followups_due", "follow-up due"), ("overdue_invoices", "overdue invoice"), ("expenses_to_approve", "expense to approve")] { for x in list(v, k) { o += &format!("{name}: {} {}\n", s(x, "row"), s(x, "title")); } }
+        }
+        "biz_act" => o += &format!("{}: {} {} {}\n", s(v, "act"), s(v, "table"), s(v, "row"), s(v, "title")),
+        "biz_print" => o += &format!("{}\n", s(v, "text").trim_end()),
         "table" if v.get("text").is_some() => { o += &s(v, "text"); if !o.ends_with('\n') { o.push('\n'); } o += &stats(v); }
         "table" => {
             let fields: Vec<String> = list(v, "fields").filter_map(Value::as_str).map(str::to_string).collect();

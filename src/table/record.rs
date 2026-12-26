@@ -80,7 +80,7 @@ fn begin(v: &mut TableView, cell: CellId, window: &mut Window, cx: &mut Context<
 }
 
 /// Done typing: the text becomes the cell's value (when it changed), or is dropped.
-fn commit(v: &mut TableView, save: bool, window: &mut Window, cx: &mut Context<TableView>) {
+pub(crate) fn commit(v: &mut TableView, save: bool, window: &mut Window, cx: &mut Context<TableView>) {
     let Some((rec, fid)) = v.record.editing.take() else { return };
     let Some(input) = v.record.input.clone() else { return };
     if save {
@@ -196,6 +196,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, r: &Rec
                     })))).into_any_element())
             }
             FieldType::Note if !val.is_empty() => Some(notes::row_value(v, cell, val)),
+            FieldType::Link if !val.is_empty() && let Some(l) = business::links(v, base, f, val, cx) => Some(l),
             _ if val.is_empty() => Some(empty(placeholder(f.ty)).into_any_element()),
             // what the table works out is read, not edited: a shade lighter
             _ if f.ty.computed() => Some(div().w_full().opacity(0.7).child(value(base, f, val)).into_any_element()),
@@ -211,9 +212,12 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, r: &Rec
                 .when(!editing && !f.ty.computed(), |d| d.on_click(cx.listener(move |v, ev: &ClickEvent, window, cx| activate(v, cell, ev.position(), window, cx)))))
     };
 
-    let fields = t.ordered_fields(view);
+    // a quotation's lines have a place of their own
+    let lines = business::lines(v, base, r, cx);
+    let own = lines.is_some().then(|| fdl_core::table::biz::lines_of(t.id)).flatten().map(|l| l.1);
+    let fields: Vec<&Field> = t.ordered_fields(view).into_iter().filter(|f| Some(f.id) != own).collect();
     let (shown, hidden): (Vec<&Field>, Vec<&Field>) = fields.into_iter().skip(1).partition(|f| !view.opts.hidden.contains(&f.id));
-    let mut list = div().w_full().flex().flex_col().gap(px(2.)).child(title_el).children(shown.into_iter().map(row));
+    let mut list = div().w_full().flex().flex_col().gap(px(2.)).child(title_el).children(business::steps(v, base, rid, cx)).children(lines).children(shown.into_iter().map(row));
     if !hidden.is_empty() {
         list = list.child(div().px(px(16.)).pt(px(8.)).flex().child(crate::design::Button::ghost("tb-rec-hidden").sized(crate::design::ButtonSize::Xs)
             .icon(if ui.show_hidden { "triangle-down" } else { "triangle-right" }).label({ let n = hidden.len(); crate::localized_count!(n, "{n} 个隐藏字段", "{n} hidden field", "{n} hidden fields") })

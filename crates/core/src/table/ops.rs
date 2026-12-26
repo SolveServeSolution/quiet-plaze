@@ -357,6 +357,20 @@ impl Doc {
         true
     }
 
+    /// Everything `f` does, as one undo step (`biz.rs`: an order made with its lines).
+    pub fn as_one<R>(&mut self, f: impl FnOnce(&mut Doc) -> R) -> R {
+        let before = std::mem::take(&mut self.undo);
+        let r = f(self);
+        let steps = std::mem::replace(&mut self.undo, before);
+        // the last made is the first undone
+        let step: Vec<BaseOp> = steps.into_iter().rev().flatten().collect();
+        if !step.is_empty() {
+            self.undo.push(step);
+            if self.undo.len() > UNDO_DEPTH { self.undo.remove(0); }
+        }
+        r
+    }
+
     fn apply_all(&mut self, ops: Vec<BaseOp>) -> Vec<BaseOp> {
         let mut undo = vec![];
         for op in ops {

@@ -470,7 +470,7 @@ struct Parsed { title: String, icon: Option<String>, body: std::sync::Arc<str>, 
 /// outlives updates: a new version reading every document again made its first
 /// launch after 重启以更新 the slow one (2 s for 15,000 notes on a Mac, far longer on
 /// Windows).
-const PARSED_CACHE: u32 = 14;
+const PARSED_CACHE: u32 = 15;
 
 /// What `list` parsed, by id: (the file's modified time and length then, what it said).
 type ParsedMap = HashMap<String, (web_time::SystemTime, u64, Parsed)>;
@@ -2399,6 +2399,7 @@ impl Store {
         if text.contains("![[") && let Some((dir, vault)) = self.wiki_dirs(id) { crate::markdown::wiki_images(&mut doc.blocks, &dir, Some(&vault)); }
         // …and `![[page]]` as the page, editable in place (#831).
         if text.contains("![[") { crate::markdown::wiki_page_embeds(&mut doc.blocks); }
+        if text.contains("](https://docs.google.com/") { crate::markdown::google_embeds(&mut doc.blocks); }
         // Images a Markdown file carries inline (#133) become assets, so the
         // page shows them and an export writes them like any other picture.
         crate::data_images::absorb(&mut doc.blocks, &self.top_dir);
@@ -7306,7 +7307,7 @@ mod tests {
     /// `PARSED_CACHE`, then set `DIGEST` to what this test prints.
     #[test]
     fn parsed_cache_digest_follows_parsed_cache() {
-        const DIGEST: (u32, &str) = (14, "e5e0b2e12c04b44f492b1c84");
+        const DIGEST: (u32, &str) = (15, "124c523e35bdcd0b6f1b9c11");
         let lib = Lib::new("listcache-digest");
         let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         crate::vfs::create_dir_all(lib.0.join("vault/Folder")).unwrap();

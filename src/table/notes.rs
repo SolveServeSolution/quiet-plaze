@@ -246,6 +246,15 @@ fn create(v: &mut TableView, cell: CellId, window: &mut Window, cx: &mut Context
     show(v, cell, &id, window, cx);
 }
 
+/// `doc` as a page in the table's notes folder (`business`: an invoice to print). Its id.
+pub(crate) fn file(v: &mut TableView, doc: &crate::model::Document, cx: &mut Context<TableView>) -> Option<String> {
+    let h = ensure_folder(v, cx)?;
+    match store(cx)?.create_from_in(doc, h.parent.as_deref()) {
+        Ok(id) => { cx.emit(TableEvent::LibraryChanged); Some(id) }
+        Err(e) => { log::error!("单据没能建立: {e:#}"); None }
+    }
+}
+
 /// A new note beside the table, titled as the record is, for an empty cell. Undo empties the cell
 /// again and the note goes to the 回收站 (`after_history`).
 fn make(v: &mut TableView, h: &Place, cell: CellId, title: &str, cx: &mut Context<TableView>) -> Option<String> {

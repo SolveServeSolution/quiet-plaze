@@ -106,6 +106,8 @@ quiet table field add DOC NAME --type T [--options A,B] [--formula EXPR] [--link
 quiet table field change DOC NAME [--name N] [--type T] [--add-option X] [--remove-option X] [--rename-option OLD=NEW] …
 quiet table field rename DOC NAME NEW | quiet table field delete DOC NAME… | quiet table field duplicate DOC NAME
 quiet table view DOC | view add DOC NAME [--kind K] | view set DOC NAME … | view rename DOC NAME NEW | view delete DOC NAME
+quiet biz new TITLE [--in FOLDER] [--sample] | quiet biz DOC   a CRM & ERP file, its figures
+quiet biz STEP DOC ROW   convert|quote|order|invoice|issue|pay|won|lost|approve|paid|…: the next record made from this one; quiet biz print DOC ROW
 quiet table new DOC NAME [--fields A,B] | quiet table rename DOC NAME NEW | quiet table remove DOC NAME [--force]
 quiet board DOC[#REF] [--full]
 quiet board add DOC[#REF] --elements JSON|- [--replace]

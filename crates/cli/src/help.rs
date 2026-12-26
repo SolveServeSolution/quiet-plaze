@@ -41,6 +41,7 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
 
   quiet table DOC[#REF] [--view V] [--where 'F OP V']…   a 数据库's rows, filtered
   quiet table add|update|delete|import …  rows;  table field|view|new|rename|remove … its shape
+  quiet biz DOC | biz new TITLE          a CRM & ERP file: its figures, and biz convert|quote|order|invoice|pay|… DOC ROW
   quiet board DOC[#REF]                  a 画板's elements; board add|rm|set|align|group|… 
   quiet history DOC [VERSION]            saved versions, or what changed since one
   quiet history save|label|delete|copy DOC …   版本历史's buttons
@@ -571,6 +572,25 @@ whole script is one transaction: if it throws or times out (60 s), nothing
 is written. Top-level await and return work; a returned value is printed.
 
   quiet run -e 'return lib.find(\"预算\").results.map(r => r.path)'"),
+    (&["biz"], "quiet biz new TITLE [--in FOLDER] [--sample]
+quiet biz DOC
+quiet biz STEP DOC ROW [--item ITEM]
+quiet biz print DOC ROW
+
+A CRM & ERP file (the app's New › CRM & ERP): a 数据库 of linked tables, Leads,
+Deals, Companies, Contacts, Activities, Quotations, Sales orders, Invoices,
+Payments, Expenses, Catalog, and the lines of the documents. `biz DOC` gives its
+figures: pipeline, forecast, invoiced, collected, outstanding by age, and what is
+due. Rows are read and edited with `quiet table DOC --table Deals`.
+STEP carries a row to the next one, as the app's buttons do, and prints the row
+it made: convert (a lead to a deal, with its company and contact), quote and
+activity, won, lost (a deal), deal (a company), line (a quotation, order or
+draft invoice; --item: a Catalog item, by name or row), send, accept, reject,
+order (from a quotation), invoice (from an order), issue, pay (the whole
+balance; set Payments' Amount after for a part), void, submit, approve, paid (an
+expense), done (an activity). A step the row can't take says which it can.
+`print` gives a quotation, order or invoice as Markdown.
+"),
     (&["call"], "quiet call OP [JSON|-]
 
 Any operation by its name with JSON arguments, as `lib.call` in a script.
@@ -585,7 +605,7 @@ assets_clean table table_add table_update table_delete table_duplicate
 table_move table_import table_field_add table_field_change
 table_field_duplicate table_field_delete table_views table_view_add
 table_view_set table_view_rename table_view_delete table_new table_rename
-table_remove board board_add board_remove board_set board_act; export
+table_remove biz biz_act biz_print board board_add board_remove board_set board_act; export
 (shell only). Arguments are the commands' options by name, the
 document as \"doc\" and a block as \"at\". `load` is what lib.doc does:
 a document's path, title and rev loaded into the script (not shown in the

@@ -124,7 +124,9 @@ impl Doc {
             for id in new.iter().filter(|id| !old.contains(id)) { m.entry(*id).or_default().0.push(*rid); }
             for id in old.iter().filter(|id| !new.contains(id)) { m.entry(*id).or_default().1.push(*rid); }
         }
+        let closed = super::biz::closing(&self.base, tid, &cells);
         ops.push(BaseOp::Table(tid, Op::SetCells(cells)));
+        ops.extend(closed);
         for ((other, back), changes) in mirror {
             let Some(ot) = self.base.table(other) else { continue };
             let set: Vec<(RecId, FieldId, Value)> = changes.into_iter().filter_map(|(rid, (add, del))| {

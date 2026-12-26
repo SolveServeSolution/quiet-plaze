@@ -6,6 +6,7 @@
 //! export and the clipboard. No GPUI.
 
 pub mod actions;
+pub mod biz;
 pub mod calc;
 pub mod csv;
 pub mod folder;

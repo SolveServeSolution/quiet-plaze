@@ -64,7 +64,7 @@ pub(crate) struct Open {
 pub(crate) enum Pending {
     /// A document, Markdown file or board opened in this run (`key`).
     Create { key: String, folder: Option<String>, child_of: Option<String> },
-    CreateTable { top: String, title: String, folder: Option<String>, csv: String },
+    CreateTable { top: String, title: String, folder: Option<String>, base: Box<fdl_core::api::table::Base> },
     Mkdir { top: String, name: String, folder: Option<String> },
     Rename { id: String, title: String },
     /// Into `folder` of top-level folder `top` (another one: the files go over), before
@@ -569,6 +569,9 @@ impl Session {
             "links" => self.links(a),
             "path" => self.disk_path(a),
             "table" => self.table(a),
+            "biz" => self.biz(a),
+            "biz_act" => self.biz_act(a),
+            "biz_print" => self.biz_print(a),
             "check" => self.check(),
             "history" => self.history(a),
             "restore" => self.restore(a),
@@ -1052,7 +1055,7 @@ impl Session {
             None | Some("doc") => "doc",
             Some("md" | "markdown") => "md",
             Some("board") => "board",
-            Some("table") => "table",
+            Some("table" | "business") => "table",
             Some(k) => return Err(fail("bad_args", format!("kind {k:?}: a new file is a doc, md, board or table"))),
         };
         // A folder made earlier in this run exists only by its path until commit.
@@ -1073,6 +1076,12 @@ impl Session {
         let path = self.full_path(&top, &join(&base, &format!("{}.{ext}", fdl_core::api::library::library_paths::file_name_for(&title))));
         let folder = Some(base).filter(|b| !b.is_empty());
         if kind == "table" {
+            if arg(a, "kind") == Some("business") {
+                let mut d = fdl_core::api::table::Doc::new(fdl_core::api::table::biz::base());
+                if flag(a, "sample") { fdl_core::api::table::biz::sample(&mut d, fdl_core::api::table::field::today()); }
+                self.pending.push(Pending::CreateTable { top, title, folder, base: Box::new(d.base) });
+                return Ok(json!({ "path": path, "kind": "table", "new": true }));
+            }
             // Columns from a CSV (its first row names them), or just their names.
             let csv = match (arg(a, "csv"), a.get("fields")) {
                 (Some(c), _) => c.to_string(),
@@ -1080,7 +1089,10 @@ impl Session {
                 (None, Some(Value::String(f))) => format!("{f}\n"),
                 _ => return Err(fail("bad_args", "a new 数据库 needs its columns: csv (with a header row) or fields")),
             };
-            self.pending.push(Pending::CreateTable { top, title, folder, csv });
+            let mut base = Box::<fdl_core::api::table::Base>::default();
+            let t = fdl_core::api::table::csv::import(&mut base, &title, &csv);
+            base.tables.push(t);
+            self.pending.push(Pending::CreateTable { top, title, folder, base });
             return Ok(json!({ "path": path, "kind": "table", "new": true }));
         }
         let doc = if kind == "board" { fdl_core::api::board::whiteboard::file_doc(fdl_core::api::board::whiteboard::Board::default(), &title) } else {
@@ -1258,11 +1270,8 @@ impl Session {
                     (d.id, d.rev, d.disk, d.dirty, d.orig) = (Some(id), rev_of(&disk), disk, false, d.doc.clone());
                     report.push(json!({ "path": d.path, "action": "created", "rev": d.rev }));
                 }
-                Pending::CreateTable { top, title, folder, csv } => {
+                Pending::CreateTable { top, title, folder, base } => {
                     let parent = self.folder_in(&top, folder.as_deref().unwrap_or(""))?;
-                    let mut base = fdl_core::api::table::Base::default();
-                    let t = fdl_core::api::table::csv::import(&mut base, &title, &csv);
-                    base.tables.push(t);
                     let id = self.lib(&top)?.create_table_in(&title, &base, parent.as_deref()).map_err(crate::fail::Fail::from)?;
                     self.refresh();
                     report.push(json!({ "path": self.entry_by_id(&id).map(|e| self.label(e)).unwrap_or_default(), "action": "created" }));

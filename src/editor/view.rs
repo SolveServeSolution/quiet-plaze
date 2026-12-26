@@ -2959,6 +2959,7 @@ impl Editor {
         }
         let head = self.core.sel.head.block;
         let rich_target = head != TITLE && !self.core.is_code(head);
+        let blank = rich_target && self.core.len_of(head) == 0;
         // Into a Markdown file only what it can keep (no 高亮块, 分栏, attachments, 提醒 ...).
         let md = self.markdown;
         let keep = |b: Vec<Block>| if md { crate::markdown::keepable(b) } else { b };
@@ -3079,6 +3080,14 @@ impl Editor {
             }
         }
         if over_blocks { self.core.end_group(); }
+        // A link to a Google file pasted on a line of its own is the file's card; ⌘Z gives the link
+        // back. (A Markdown file has no cards, and keeps the link.)
+        if blank && !plain && !md && self.core.sel.is_collapsed() {
+            let p = Pos::new(self.core.sel.head.block, 0);
+            if self.core.kind_of(p.block) == Some(&BlockKind::Text) && self.core.google_link_at(p).is_some_and(|(r, _)| r == (0..self.core.len_of(p.block))) {
+                self.core.inline_to_embed(p, FileView::Card);
+            }
+        }
         if let Some(msg) = self.core.notice.take() {
             self.toast(msg, cx);
         }

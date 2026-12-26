@@ -148,7 +148,7 @@ impl Render for CardDrag {
     }
 }
 
-fn title_of(t: &Table, r: &Record) -> String { let s = t.title(r); if s.trim().is_empty() { label("未命名记录") } else { cell::one_line(&s) } }
+pub(crate) fn title_of(t: &Table, r: &Record) -> String { let s = t.title(r); if s.trim().is_empty() { label("未命名记录") } else { cell::one_line(&s) } }
 
 pub(crate) fn board(v: &TableView, t: &Table, view: &View, cx: &Context<TableView>) -> AnyElement {
     let Some(f) = query::stack_field(t, view) else {

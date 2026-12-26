@@ -43,6 +43,7 @@ mod render;
 pub(crate) use render::equation_numbers;
 mod subpages;
 pub mod vim;
+mod web_frame;
 pub mod table;
 mod table_rows;
 pub use fdl_core::editor::table_ops;

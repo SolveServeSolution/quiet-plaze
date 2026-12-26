@@ -1,6 +1,8 @@
 //! In-memory document model. Mirrors the DocxXML block structure closely so
 //! that load → edit → save round-trips without loss.
 
+pub mod google_doc;
+
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -870,7 +872,9 @@ pub enum BlockKind {
     /// 嵌入 (#831): another page of the library, or a 画板 file, shown here as a card or editable in
     /// place (`<figure view-type><cite type="doc"/></figure>`); its 链接视图 is the @文档 mention in a
     /// paragraph it comes from. The block's text is that mention, one U+FFFC, so the library follows
-    /// it as any link (a rename, a move, 反向引用); `height`: the preview's, once dragged.
+    /// it as any link (a rename, a move, 反向引用); `height`: the preview's, once dragged. Or a Google
+    /// Docs, Sheets or Slides file (`<figure view-type><a href="https://docs.google.com/…"/></figure>`):
+    /// the text is the link to it.
     Embed { view: FileView, height: Option<f32> },
     /// 画板 (`<whiteboard type="excalidraw">`): an Excalidraw scene, shared
     /// between undo snapshots until it changes.
@@ -1041,11 +1045,13 @@ pub struct Block {
 }
 
 /// What a 嵌入 shows (`Block::embed_target`): a page by its @文档 mention, or, in a Markdown file,
-/// by the name its `![[…]]` gives.
+/// by the name its `![[…]]` gives; or a Google Docs, Sheets or Slides file, by a link to it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EmbedTarget<'a> {
     Doc(&'a InlineDocLink),
     Wiki(&'a str),
+    /// A Google file by the link to it: its address, and what it names.
+    Google(&'a str, crate::model::google_doc::GoogleDoc),
 }
 
 /// Whether `a` and `b` are the same but for their blocks' ids (as two parses of one text are).
@@ -1059,6 +1065,7 @@ impl Block {
     pub fn embed_target(&self) -> Option<EmbedTarget<'_>> {
         if !matches!(self.kind, BlockKind::Embed { .. }) { return None }
         if let Some(l) = self.text.runs.iter().find_map(|r| r.marks.inline.as_ref().and_then(Inline::doc_link)) { return Some(EmbedTarget::Doc(l)) }
+        if let Some(url) = self.text.runs.first().and_then(|r| r.marks.link.as_deref()) && let Some(g) = crate::model::google_doc::parse(url) { return Some(EmbedTarget::Google(url, g)) }
         let w = self.text.text.trim().strip_prefix("![[")?.strip_suffix("]]")?;
         Some(EmbedTarget::Wiki(w.split(['#', '|']).next().unwrap_or(w).trim()))
     }
