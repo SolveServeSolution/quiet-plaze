@@ -1586,7 +1586,8 @@ impl Store {
         let _lock = self.begin_write()?;
         let lib = self.library_id();
         for old in clash {
-            let m = self.index.remove(&old).unwrap();
+            // `begin_write` read the index again: another process may have given it its new id already.
+            let Some(m) = self.index.remove(&old) else { continue };
             let mut id = if lib.is_empty() { String::new() } else { meta::path_id(&format!("{lib}\u{0}{old}")) };
             if id.is_empty() || taken.contains(&id) || self.index.contains_key(&id) { id = uuid::Uuid::new_v4().to_string(); }
             // Its 版本历史 and what is kept about it in memory go along (`reid.rs`).

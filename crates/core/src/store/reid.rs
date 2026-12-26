@@ -57,4 +57,19 @@ mod tests {
         s.save(&new, &again).unwrap();
         let _ = crate::vfs::remove_dir_all(&root);
     }
+
+    /// Two processes open the folder and meet the same clash: the later one finds the page renamed already.
+    #[test]
+    fn a_new_id_another_process_gave_first_is_kept() {
+        let root = crate::vfs::TestDir::new("fdl-reid-twice");
+        crate::vfs::create_dir_all(&root).unwrap();
+        let mut s = Store::open_top_folder(&root).unwrap();
+        let id = s.create_from_in(&Document { title: crate::model::RichText::plain("页"), ..Default::default() }, None).unwrap();
+        let mut other = Store::open_top_folder(&root).unwrap();
+        let taken: std::collections::HashSet<String> = [id.clone()].into_iter().collect();
+        assert!(s.rekey(&taken).unwrap());
+        other.rekey(&taken).unwrap();
+        assert_eq!(other.list().iter().map(|e| e.id.clone()).collect::<Vec<_>>(), s.list().iter().map(|e| e.id.clone()).collect::<Vec<_>>());
+        assert!(!other.has(&id));
+    }
 }
