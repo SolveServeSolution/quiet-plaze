@@ -430,7 +430,7 @@ async function openLibrary(id, made) {
 async function refreshAccount() {
   const a = JSON.parse(w.account());
   if (a.error) { if (a.error.kind === "auth") await expired(); return; }
-  account = { ...(account ?? {}), usage: a.usage, libraries: a.libraries };
+  account = { ...(account ?? {}), user: a.user ?? account?.user, usage: a.usage, libraries: a.libraries };
   await followNames();
   status();
 }

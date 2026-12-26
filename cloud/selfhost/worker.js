@@ -3952,7 +3952,7 @@ function library(r, workspace) {
 __name(library, "library");
 var account = /* @__PURE__ */ __name((env, user) => env.ACCOUNT.get(env.ACCOUNT.idFromName(user)), "account");
 async function me(env, user) {
-  const u = await env.DB.prepare("SELECT id, email, name, picture, plan FROM users WHERE id = ? AND deleted_at IS NULL").bind(user).first();
+  const u = selfhost(env) && user === OWNER ? await owner(env) : await env.DB.prepare("SELECT id, email, name, picture, plan FROM users WHERE id = ? AND deleted_at IS NULL").bind(user).first();
   if (!u) fail("not_found", "no such account");
   return {
     user: { id: u.id, email: u.email, name: u.name, picture: u.picture ?? null, plan: u.plan },
@@ -4313,7 +4313,7 @@ async function workspaces(env, role) {
   await env.DB.prepare("INSERT INTO workspaces (id, name, everyone, created_at, updated_at) VALUES (?, ?, 1, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, everyone = 1, updated_at = excluded.updated_at WHERE name != excluded.name OR everyone != 1").bind(COMPANY, name, t, t).run();
   const [libs, people] = await env.DB.batch([
     env.DB.prepare("SELECT id FROM libraries WHERE user_id = ? AND deleted_at IS NULL AND enc = 'none' ORDER BY created_at").bind(OWNER),
-    env.DB.prepare("SELECT lower(email) AS email, name FROM users WHERE id != ? AND deleted_at IS NULL AND email != '' ORDER BY created_at").bind(OWNER)
+    env.DB.prepare("SELECT lower(email) AS email, name FROM users WHERE id != ? AND lower(email) != ? AND deleted_at IS NULL AND email != '' ORDER BY created_at").bind(OWNER, address(env.OWNER_EMAIL))
   ]);
   return [{
     id: COMPANY,
@@ -4465,6 +4465,15 @@ async function owner(env) {
   if (!u) {
     await env.DB.prepare("INSERT OR IGNORE INTO users (id, email, name, picture, plan, quota_bytes, created_at) VALUES (?, '', 'Quiet', NULL, 'self', ?, ?)").bind(OWNER, quota(env), now()).run();
     u = await env.DB.prepare("SELECT id, email, name, picture, plan FROM users WHERE id = ?").bind(OWNER).first();
+  }
+  const want = (env.OWNER_EMAIL ?? "").trim();
+  if (want && (!u.email || u.email.trim().toLowerCase() !== want.toLowerCase())) {
+    const prior = await env.DB.prepare("SELECT email, name, picture FROM users WHERE id != ? AND lower(email) = ? AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 1").bind(OWNER, want.toLowerCase()).first();
+    const email = prior?.email || want;
+    const name = prior?.name || (!u.name || u.name === "Quiet" || u.email ? want.split("@")[0] : u.name);
+    const picture = prior ? prior.picture ?? null : u.email ? null : u.picture ?? null;
+    await env.DB.prepare("UPDATE users SET email = ?, name = ?, picture = ? WHERE id = ?").bind(email, name, picture, OWNER).run();
+    u = { ...u, email, name, picture };
   }
   return u;
 }

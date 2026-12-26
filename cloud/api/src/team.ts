@@ -73,7 +73,7 @@ async function workspaces(env: Env, role: "owner" | "member"): Promise<Workspace
   await env.DB.prepare("INSERT INTO workspaces (id, name, everyone, created_at, updated_at) VALUES (?, ?, 1, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, everyone = 1, updated_at = excluded.updated_at WHERE name != excluded.name OR everyone != 1").bind(COMPANY, name, t, t).run();
   const [libs, people] = await env.DB.batch<any>([
     env.DB.prepare("SELECT id FROM libraries WHERE user_id = ? AND deleted_at IS NULL AND enc = 'none' ORDER BY created_at").bind(OWNER),
-    env.DB.prepare("SELECT lower(email) AS email, name FROM users WHERE id != ? AND deleted_at IS NULL AND email != '' ORDER BY created_at").bind(OWNER),
+    env.DB.prepare("SELECT lower(email) AS email, name FROM users WHERE id != ? AND lower(email) != ? AND deleted_at IS NULL AND email != '' ORDER BY created_at").bind(OWNER, address(env.OWNER_EMAIL)),
   ]);
   return [{
     id: COMPANY, name, role, everyone: true,

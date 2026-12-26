@@ -106,12 +106,22 @@ export async function setKey(env: Env, key: string, by: string) {
   ]);
 }
 
-/** The one account, made the first time a device pairs. */
+/** The one account, made the first time a device pairs; with `OWNER_EMAIL` set, it goes by that account from the start. */
 export async function owner(env: Env) {
   let u = await env.DB.prepare("SELECT id, email, name, picture, plan FROM users WHERE id = ?").bind(OWNER).first<any>();
   if (!u) {
     await env.DB.prepare("INSERT OR IGNORE INTO users (id, email, name, picture, plan, quota_bytes, created_at) VALUES (?, '', 'Quiet', NULL, 'self', ?, ?)").bind(OWNER, quota(env), now()).run();
     u = await env.DB.prepare("SELECT id, email, name, picture, plan FROM users WHERE id = ?").bind(OWNER).first<any>();
+  }
+  const want = (env.OWNER_EMAIL ?? "").trim();
+  if (want && (!u.email || u.email.trim().toLowerCase() !== want.toLowerCase())) {
+    const prior = await env.DB.prepare("SELECT email, name, picture FROM users WHERE id != ? AND lower(email) = ? AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 1")
+      .bind(OWNER, want.toLowerCase()).first<{ email: string; name: string; picture: string | null }>();
+    const email = prior?.email || want;
+    const name = prior?.name || ((!u.name || u.name === "Quiet" || u.email) ? want.split("@")[0] : u.name);
+    const picture = prior ? (prior.picture ?? null) : (u.email ? null : (u.picture ?? null));
+    await env.DB.prepare("UPDATE users SET email = ?, name = ?, picture = ? WHERE id = ?").bind(email, name, picture, OWNER).run();
+    u = { ...u, email, name, picture };
   }
   return u as { id: string; email: string; name: string; picture: string | null; plan: string };
 }

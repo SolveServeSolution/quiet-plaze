@@ -78,6 +78,8 @@ pub enum Event {
     Flush(Sender<()>),
     /// What the person's own server says of itself (its version, storage, key), asked with the account.
     Server(api::ServerInfo),
+    /// Who the account is now (`/v1/me`), asked with this session.
+    User(String, User),
     /// Google's page for a company's server, to open in the browser.
     Page(String),
     /// The workspaces shared on it, asked with this session.
@@ -305,8 +307,17 @@ impl Runtime {
                 return
             }
             net_ok();
-            if let Some(url) = home.load().user.and_then(|u| u.picture) { fetch_avatar(&home, &*api.http, &url) }
-            let (usage, sign_ins) = me.ok().map(|m| (m.usage, m.sign_ins)).unzip();
+            let (usage, sign_ins) = match me {
+                Ok(m) => {
+                    if let Some(url) = m.user.picture.as_deref() { fetch_avatar(&home, &*api.http, url) }
+                    let _ = tx.send(Event::User(token.clone(), m.user));
+                    (Some(m.usage), Some(m.sign_ins))
+                }
+                Err(_) => {
+                    if let Some(url) = home.load().user.and_then(|u| u.picture) { fetch_avatar(&home, &*api.http, &url) }
+                    (None, None)
+                }
+            };
             if home.self_hosted() {
                 if let Some(info) = api.status().ok().and_then(|s| s.server) { let _ = tx.send(Event::Server(info)); }
                 if let Ok(w) = api.workspaces() { let _ = tx.send(Event::Workspaces(token.clone(), w)); }

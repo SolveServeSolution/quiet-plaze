@@ -13,7 +13,7 @@ export class QuietSync {
         wasm.__wbg_quietsync_free(ptr, 0);
     }
     /**
-     * `{usage, libraries}` or `{error}`.
+     * `{user, usage, libraries}` or `{error}`.
      * @returns {string}
      */
     account() {

@@ -31,7 +31,7 @@
 //
 // web/build-cloud.sh renames the files by content: the two names below are rewritten with them.
 
-import init, { QuietSync, seed, seed_backed, seed_dir, evict, keychain_seed } from "/a/quiet_sync.7e49935e6085.js";
+import init, { QuietSync, seed, seed_backed, seed_dir, evict, keychain_seed } from "/a/quiet_sync.f8d7f77da0e5.js";
 import { fetchAll } from "/a/ahead.51dadeeda3cf.js";
 
 /**
@@ -356,7 +356,7 @@ async function request(m) {
 // ---- Start: the copies from OPFS, who is signed in, the libraries to open.
 
 async function start(requested, google) {
-  await init({ module_or_path: new URL("/z/quiet_sync_bg.c2eb95c7939d.wasm", import.meta.url) });
+  await init({ module_or_path: new URL("/z/quiet_sync_bg.01734db56a82.wasm", import.meta.url) });
   let n = 0;
   try {
     const root = await navigator.storage.getDirectory();
@@ -430,7 +430,7 @@ async function openLibrary(id, made) {
 async function refreshAccount() {
   const a = JSON.parse(w.account());
   if (a.error) { if (a.error.kind === "auth") await expired(); return; }
-  account = { ...(account ?? {}), usage: a.usage, libraries: a.libraries };
+  account = { ...(account ?? {}), user: a.user ?? account?.user, usage: a.usage, libraries: a.libraries };
   await followNames();
   status();
 }

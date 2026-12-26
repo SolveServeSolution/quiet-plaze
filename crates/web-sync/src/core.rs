@@ -149,8 +149,17 @@ impl Worker {
         Ok((me.user, me.usage, self.named(libs)))
     }
 
-    /// The account's space and libraries, again.
-    pub fn account(&self) -> Result<(Usage, Vec<Library>)> { let api = self.api(); Ok((api.me()?.usage, self.named(api.libraries()?))) }
+    /// Who is signed in, the account's space and libraries, again.
+    pub fn account(&mut self) -> Result<(User, Usage, Vec<Library>)> {
+        let api = self.api();
+        let me = api.me()?;
+        if self.user.as_ref() != Some(&me.user) {
+            let u = me.user.clone();
+            let _ = self.home.update(|c| c.user = Some(u));
+            self.user = Some(me.user.clone());
+        }
+        Ok((me.user, me.usage, self.named(api.libraries()?)))
+    }
 
     /// The libraries with an encrypted one's name opened (the service has it sealed, `meta`); left
     /// empty while this browser has no keys (such a library isn't opened until it does).

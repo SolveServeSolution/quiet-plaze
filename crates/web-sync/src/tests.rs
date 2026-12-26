@@ -160,7 +160,7 @@ fn libraries_open_under_their_own_names_and_close() {
     let mut s = setup();
     let token = s.cloud.sign_in("a@example.com");
     let other = s.cloud.create_library(&token, "Notes");
-    let libs = s.web.account().unwrap().1;
+    let libs = s.web.account().unwrap().2;
     let o = s.web.open(libs.iter().find(|l| l.id == other).unwrap()).unwrap();
     assert_eq!(o.path.file_name().unwrap(), "Notes (2)");
     assert!(s.web.private(&s.web.home.dir().join("web").join("opened.json")));
@@ -560,14 +560,14 @@ fn a_folder_still_encrypted_opens_in_a_browser_with_the_recovery_code() {
     assert!(m.starts_with("recovery: "), "{m}");
     web.recover(&rk.code().unwrap()).unwrap();
     assert!(web.home.device_keys().is_none(), "nothing kept in the browser");
-    let (_, libs) = web.account().unwrap();
+    let (_, _, libs) = web.account().unwrap();
     assert_eq!(libs.iter().find(|l| l.id == link.library).unwrap().name, "机密");
     let o = web.open_waiting(&libs).pop().expect("the one asked for before opens now");
     assert!(web.waiting().is_empty() && o.path.ends_with("机密"));
     let s = web.sync(&lib.id, false, None, &|_| {});
     assert!(matches!(s.state, SyncState::Synced { .. }), "{s:?}");
     assert!(vfs::read_to_string(o.path.join("note.xml")).unwrap().contains("只在这里-77d1"));
-    assert!(!web.account().unwrap().1.iter().any(|l| l.id == link.library && l.encrypted()), "plaintext now");
+    assert!(!web.account().unwrap().2.iter().any(|l| l.id == link.library && l.encrypted()), "plaintext now");
 }
 
 /// SY-006 (12-17): a browser offline edits a paragraph, another device changes the same one meanwhile;

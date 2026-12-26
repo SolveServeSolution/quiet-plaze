@@ -196,6 +196,7 @@ fn apply(e: Event, cx: &mut App) {
         }
         Event::Flush(ack) => { flush_windows(true, cx); let _ = ack.send(()); }
         Event::Server(info) => { rt.server = Some(info); rt.remember_seen() }
+        Event::User(token, u) => if rt.token.as_deref() == Some(token.as_str()) && rt.home.load().user.as_ref() != Some(&u) { let _ = rt.home.update(|c| c.user = Some(u)); },
         Event::Page(url) => if crate::devtools::scripted() { eprintln!("devtools: open {url}") } else { cx.open_url(&url) },
         Event::Workspaces(token, w) => if rt.token.as_deref() == Some(token.as_str()) { rt.workspaces = w },
         // Whether an address takes Google sign-ins, found once it was left, changes nothing.
@@ -273,7 +274,7 @@ pub fn rebuild(cx: &mut App) {
         Some(u) if rt.token.is_some() || (rt.device.is_none() && super::sync_first()) => AccountState::SignedIn { email: u.email.clone(), name: u.name.clone(), picture: u.picture.as_deref().map(|p| runtime::avatar_path(&rt.home, p)).filter(|p| p.exists()).map(|p| p.to_string_lossy().into_owned()) },
         _ => AccountState::SignedOut,
     };
-    crate::profile::set_account(match &account { AccountState::SignedIn { name, picture, .. } => Some((name.clone(), picture.clone())), _ => None });
+    crate::profile::set_account(match &account { AccountState::SignedIn { email, name, picture } if !email.is_empty() => Some((name.clone(), picture.clone())), _ => None });
     let signed_in = matches!(account, AccountState::SignedIn { .. } | AccountState::Expired { .. });
     // the switch off (signed in): every folder here as if it didn't sync, nothing from the cloud offered
     let off = signed_in && rt.off;

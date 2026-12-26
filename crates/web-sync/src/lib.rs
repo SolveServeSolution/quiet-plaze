@@ -176,9 +176,9 @@ mod bind {
             }
         }
 
-        /// `{usage, libraries}` or `{error}`.
-        pub fn account(&self) -> String {
-            match self.w.account() { Ok((usage, libraries)) => json!({ "usage": usage, "libraries": libraries }).to_string(), Err(e) => err(&e).to_string() }
+        /// `{user, usage, libraries}` or `{error}`.
+        pub fn account(&mut self) -> String {
+            match self.w.account() { Ok((user, usage, libraries)) => json!({ "user": user, "usage": usage, "libraries": libraries }).to_string(), Err(e) => err(&e).to_string() }
         }
 
         pub fn opened(&self) -> String { serde_json::to_string(&self.w.opened).expect("encodes") }

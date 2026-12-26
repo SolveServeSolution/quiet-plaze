@@ -10,6 +10,7 @@ import type { Env } from "./env";
 import { ApiError, fail, newId, now, sha256hex } from "./http";
 import { migrating } from "./jobs";
 import { limitSignIn } from "./limiter";
+import { OWNER, owner, selfhost } from "./selfhost";
 import type { Zone } from "./zip";
 
 const DAY = 86_400_000;
@@ -29,7 +30,8 @@ export function library(r: any, workspace?: string): LibraryBody {
 const account = (env: Env, user: string) => env.ACCOUNT.get(env.ACCOUNT.idFromName(user));
 
 export async function me(env: Env, user: string): Promise<Me> {
-  const u = await env.DB.prepare("SELECT id, email, name, picture, plan FROM users WHERE id = ? AND deleted_at IS NULL").bind(user).first<any>();
+  const u = selfhost(env) && user === OWNER ? await owner(env)
+    : await env.DB.prepare("SELECT id, email, name, picture, plan FROM users WHERE id = ? AND deleted_at IS NULL").bind(user).first<any>();
   if (!u) fail("not_found", "no such account");
   return {
     user: { id: u.id, email: u.email, name: u.name, picture: u.picture ?? null, plan: u.plan },

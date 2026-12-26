@@ -34,6 +34,8 @@ describe("signing in with Google", () => {
     const me = await body<Me>(call(await person("ann@corp.test"), "GET", "/v1/me"));
     expect(me.user).toMatchObject({ email: "ann@corp.test", plan: "member" });
     expect(me.user.id).not.toBe("u_owner");
+    // With OWNER_EMAIL set, a device paired with the key already goes by that account, and takes Google's name once they sign in.
+    expect((await body<Me>(call(boss, "GET", "/v1/me"))).user).toMatchObject({ id: "u_owner", email: "boss@corp.test", name: "boss" });
     // The owner's address is the owner, as the key is.
     expect((await body<Me>(call(await person("boss@corp.test"), "GET", "/v1/me"))).user.id).toBe("u_owner");
     // And goes by their Google name from then on, on a device connected with the key too.
