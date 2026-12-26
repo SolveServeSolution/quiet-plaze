@@ -6,7 +6,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
 import api from "../api/src/index";
 import { standInGoogle } from "../api/src/auth";
-import { P, type Libraries, type Library, type Me, type SignedIn, type Status, type Workspace, type Workspaces } from "../shared/api";
+import { P, type Libraries, type Library, type LibraryAccess, type Me, type SignedIn, type Status, type Workspace, type Workspaces } from "../shared/api";
 import { BASE, E, DAY, call, commit, enc, inDO, libraryStub, move, newLibrary, put } from "./helpers";
 
 const KEY = "qk_test_key_for_the_tests_only_000000";
@@ -176,5 +176,102 @@ describe("the server's one workspace", () => {
     expect(await status(call(t, "POST", `/v1/libraries/${lib}/head`, { expect: null, commit: c }, { "Quiet-Device": "browser-0001-aaaa" }))).toBe(200);
     await expect.poll(() => b.filter((m) => m.type === "head").at(-1)?.commit).toBe(c);
     expect(a.some((m) => m.commit === c)).toBe(false);
+  });
+});
+
+describe("roles and access", () => {
+  const role = (as: string, email: string, r: string) => call(as, "PUT", `/v1/workspaces/w_company/members/${encodeURIComponent(email)}`, { role: r });
+  const give = (as: string, lib: string, b: unknown) => call(as, "PATCH", `/v1/libraries/${lib}/access`, b);
+  const sees = async (who: string) => (await body<Libraries>(call(who, "GET", "/v1/libraries"))).libraries;
+  const space = async (who: string) => (await body<Workspaces>(call(who, "GET", "/v1/workspaces"))).workspaces[0];
+  const live = async (who: string, lib: string) => SELF.fetch(`${BASE}/v1/libraries/${lib}/live?protocol=1`, { headers: { Upgrade: "websocket", Authorization: `Bearer ${who}` } });
+
+  it("keeps a private collection to those it was given to, everywhere it could show", async () => {
+    const [ann, bob] = [await person("p-ann@corp.test"), await person("p-bob@corp.test")];
+    const lib = (await body<Library>(call(ann, "POST", "/v1/libraries", { name: "Payroll", format: P.format }))).id;
+    const c = await commit(ann, { "a.md": "one\n" }, null);
+    await move(ann, lib, null, c);
+    const ws = (await live(bob, lib)).webSocket!;
+    ws.accept();
+    const closed = new Promise<number>((ok) => ws.addEventListener("close", (e) => ok(e.code)));
+
+    // Who made it manages it; a colleague doesn't, though they may edit it.
+    expect((await sees(ann)).find((l) => l.id === lib)?.access).toBe("manage");
+    expect((await sees(bob)).find((l) => l.id === lib)?.access).toBe("edit");
+    expect(await status(give(bob, lib, { everyone: "none" }))).toBe(403);
+    expect(await body(give(ann, lib, { everyone: "none" }))).toEqual({ everyone: "none", people: [{ email: "p-ann@corp.test", level: "manage" }] } satisfies LibraryAccess);
+    expect(await closed).toBe(4403);
+
+    expect((await sees(bob)).some((l) => l.id === lib)).toBe(false);
+    expect((await space(bob)).libraries).not.toContain(lib);
+    for (const [m, path, b] of [["GET", ""], ["GET", "/head"], ["GET", "/log"], ["POST", "/changes", { from: null }], ["POST", "/history", { path: "a.md" }], ["GET", "/access"], ["PATCH", "/access", { everyone: "edit" }], ["POST", "/head", { expect: c, commit: c }], ["POST", "/restore", { commit: c }], ["PATCH", "", { name: "x" }], ["DELETE", ""]] as [string, string, unknown?][])
+      expect([m, path, await status(call(bob, m, `/v1/libraries/${lib}${path}`, b))]).toEqual([m, path, 404]);
+    expect((await live(bob, lib)).status).toBe(404);
+    expect((await sees(boss)).find((l) => l.id === lib)).toMatchObject({ private: true });
+
+    // Given to him to read; then to edit; then taken back.
+    await give(ann, lib, { people: { "P-Bob@corp.test": "view" } });
+    expect((await sees(bob)).find((l) => l.id === lib)).toMatchObject({ access: "view", private: true });
+    expect(await status(call(bob, "GET", `/v1/libraries/${lib}/head`))).toBe(200);
+    const next = await commit(bob, { "a.md": "two\n" }, c);
+    for (const [path, b] of [["/head", { expect: c, commit: next }], ["/commit", {}], ["/restore", { commit: c }], ["/access", { everyone: "edit" }]] as [string, unknown][])
+      expect([path, await status(call(bob, path === "/access" ? "PATCH" : "POST", `/v1/libraries/${lib}${path}`, b))]).toEqual([path, 403]);
+    await give(ann, lib, { people: { "p-bob@corp.test": "edit" } });
+    expect((await move(bob, lib, c, next)).seq).toBe(2);
+    await give(ann, lib, { people: { "p-bob@corp.test": null } });
+    expect(await status(call(bob, "GET", `/v1/libraries/${lib}/head`))).toBe(404);
+    for (const bad of [{ everyone: "manage" }, { people: { "p-bob@corp.test": "owner" } }, { people: { nobody: "view" } }]) expect(await status(give(ann, lib, bad))).toBe(400);
+  });
+
+  it("lets a viewer read and change nothing, whatever a collection says", async () => {
+    const lib = await newLibrary(boss, "Rules"), c = await commit(boss, { "a.md": "one\n" }, null);
+    await move(boss, lib, null, c);
+    const vic = await person("vic@corp.test");
+    expect(await status(role(boss, "vic@corp.test", "viewer"))).toBe(200);
+    await give(boss, lib, { people: { "vic@corp.test": "manage" } });
+    expect((await space(vic)).role).toBe("viewer");
+    expect((await sees(vic)).find((l) => l.id === lib)?.access).toBe("view");
+    expect(await status(call(vic, "GET", `/v1/libraries/${lib}/log`))).toBe(200);
+    for (const [m, path, b] of [["POST", `/v1/libraries/${lib}/head`, { expect: c, commit: c }], ["POST", `/v1/libraries/${lib}/commit`, {}], ["PATCH", `/v1/libraries/${lib}`, { name: "x" }], ["PATCH", `/v1/libraries/${lib}/access`, { everyone: "none" }], ["POST", "/v1/libraries", { name: "x", format: P.format }], ["POST", "/v1/objects/upload", {}], ["PUT", `/v1/objects/${c}`, {}], ["PUT", "/v1/workspaces/w_company/members/vic%40corp.test", { role: "admin" }]] as [string, string, unknown][])
+      expect([m, path, await status(call(vic, m, path, b))]).toEqual([m, path, 403]);
+  });
+
+  it("lets an admin manage people and collections, not the server, the owner or themselves", async () => {
+    // Given before they first sign in.
+    expect((await body<Workspace>(role(boss, "Amy@corp.test", "admin"))).members).toContainEqual({ email: "amy@corp.test", name: null, picture: null, role: "admin" });
+    const [amy, max] = [await person("amy@corp.test"), await person("max@corp.test")];
+    expect((await space(max)).members.find((m) => m.email === "amy@corp.test")).toEqual({ email: "amy@corp.test", name: "amy", picture: null, role: "admin" });
+    const lib = (await body<Library>(call(max, "POST", "/v1/libraries", { name: "Max's", format: P.format }))).id;
+    await give(max, lib, { everyone: "none" });
+    expect((await sees(amy)).find((l) => l.id === lib)).toMatchObject({ access: "manage", private: true });
+    expect(await status(call(max, "PATCH", `/v1/libraries/${lib}`, { name: "Plans" }))).toBe(200);
+    expect(await status(call(max, "DELETE", `/v1/libraries/${lib}`))).toBe(403);
+    expect(await status(call(amy, "DELETE", `/v1/libraries/${lib}`))).toBe(200);
+    expect((await body<Libraries>(call(max, "GET", "/v1/libraries?deleted=1"))).libraries).toEqual([]);
+    expect((await body<Libraries>(call(amy, "GET", "/v1/libraries?deleted=1"))).libraries.map((l) => l.id)).toContain(lib);
+    expect(await status(call(amy, "POST", `/v1/libraries/${lib}/undelete`))).toBe(200);
+
+    expect(await status(role(max, "max@corp.test", "admin"))).toBe(403);
+    expect(await status(role(amy, "amy@corp.test", "member"))).toBe(400);
+    expect(await status(role(amy, "boss@corp.test", "suspended"))).toBe(400);
+    expect(await status(role(amy, "max@corp.test", "owner"))).toBe(400);
+    expect(await status(role(amy, "max", "viewer"))).toBe(400);
+    for (const [m, path] of [["POST", "/v1/pair"], ["POST", "/v1/selfhost/key"], ["GET", "/v1/me/space"], ["POST", `/v1/libraries/${lib}/history/clear`], ["POST", `/v1/libraries/${lib}/purge`]]) expect([path, await status(call(amy, m, path, m === "GET" ? undefined : {}))]).toEqual([path, 403]);
+  });
+
+  it("signs out who is suspended, and lets them in again only once that is taken back", async () => {
+    const sam = await person("sam@corp.test");
+    expect((await space(sam)).members.some((m) => m.email === "sam@corp.test")).toBe(true);
+    await role(boss, "sam@corp.test", "suspended");
+    expect(await status(call(sam, "GET", "/v1/libraries"))).toBe(401);
+    expect(await status(google("dev:sam@corp.test"))).toBe(403);
+    expect((await space(boss)).members).toContainEqual({ email: "sam@corp.test", name: "sam", picture: null, role: "suspended" });
+    expect((await space(await person("p-ann@corp.test"))).members.some((m) => m.email === "sam@corp.test")).toBe(false);
+    // Another address from Google for the same account doesn't get around it.
+    await E.DB.prepare("UPDATE users SET email = 'sam.old@corp.test' WHERE email = 'sam@corp.test'").run();
+    await E.DB.prepare("UPDATE workspace_members SET email = 'sam.old@corp.test' WHERE email = 'sam@corp.test'").run();
+    expect(await status(google("dev:sam@corp.test"))).toBe(403);
+    await role(boss, "sam@corp.test", "member");
+    expect(await status(call(await person("sam@corp.test"), "GET", "/v1/libraries"))).toBe(200);
   });
 });

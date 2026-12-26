@@ -1,0 +1,59 @@
+quiet.md: break Thai, Lao, Khmer and Burmese lines between words
+
+These scripts put no spaces between words, and the line segmenter was made without
+their models, so a line broke only at a space or, in a longer run, between any two
+characters. Take ICU's LSTM models (the `lstm` feature of icu_segmenter, ~300 KB) and
+make the segmenter once. ๆ and ฯ stay with the word before them, which the models miss.
+test_break_indices_quiet_md covers it.
+
+diff --git a/crates/gpui/Cargo.toml b/crates/gpui/Cargo.toml
+index 4385b431bd0c73998d3a60000560962914293ff5..cfea2ef69300cd1f4e552199ffc6c076e154f092 100644
+--- a/crates/gpui/Cargo.toml
++++ b/crates/gpui/Cargo.toml
+@@ -73,7 +73,7 @@ futures-concurrency = { workspace = true, optional = true }
+ gpui_macros.workspace = true
+ gpui_shared_string.workspace = true
+ http_client.workspace = true
+-icu_segmenter.workspace = true
++icu_segmenter = { workspace = true, features = ["lstm"] }
+ image = { version = "0.25.1", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "rayon", "tiff", "webp"] } # quiet.md: no dds, exr, ff, hdr, qoi or tga (0111)
+ inventory.workspace = true
+ itertools.workspace = true
+diff --git a/crates/gpui/src/text_system/line_wrapper.rs b/crates/gpui/src/text_system/line_wrapper.rs
+index 6b25b3a21069284ab2f60baacf8b673da700c6b0..7d29ebd644f0030231d2f7326b481683990a999f 100644
+--- a/crates/gpui/src/text_system/line_wrapper.rs
++++ b/crates/gpui/src/text_system/line_wrapper.rs
+@@ -513,9 +513,17 @@ impl LineWrapper {
+ 
+     /// The byte offsets in `text` at which a line break is allowed.
+     pub(crate) fn break_indices(text: &str) -> impl Iterator<Item = usize> {
+-        icu_segmenter::LineSegmenter::new_for_non_complex_scripts(Default::default())
++        // quiet.md: Thai, Lao, Khmer and Burmese put no spaces between words, so where
++        // one ends comes from ICU's models; made once, as it is asked for every line.
++        // ๆ and ฯ stay with the word they follow, which the models miss.
++        static SEGMENTER: std::sync::LazyLock<icu_segmenter::LineSegmenterBorrowed<'static>> =
++            std::sync::LazyLock::new(|| {
++                icu_segmenter::LineSegmenter::new_lstm(Default::default())
++            });
++        SEGMENTER
+             .segment_str(text)
+             .filter(move |&ix| !Self::inside_hangul_word(text, ix))
++            .filter(move |&ix| !text[ix..].starts_with(['\u{0E46}', '\u{0E2F}']))
+     }
+ 
+     /// quiet.md: Korean puts spaces between words, so it wraps by word (어절)
+@@ -1072,6 +1080,14 @@ mod tests {
+         assert_eq!(breaks("（注意）你好！"), ["（注".len(), "（注意）".len(), "（注意）你".len()]);
+         assert_eq!(breaks("تحديث البرنامج"), ["تحديث ".len()]);
+         assert_eq!(breaks("שלום עולם"), ["שלום ".len()]);
++        let words = |text: &str| -> Vec<String> {
++            let mut at: Vec<usize> = breaks(text);
++            at.insert(0, 0);
++            at.push(text.len());
++            at.windows(2).map(|w| text[w[0]..w[1]].to_string()).collect()
++        };
++        assert_eq!(words("ย้ายเอกสารไปถังขยะ"), ["ย้าย", "เอกสาร", "ไป", "ถัง", "ขยะ"]);
++        assert_eq!(words("และอื่นๆ อีกมากมาย"), ["และ", "อื่นๆ ", "อีก", "มากมาย"]);
+     }
+ 
+     #[test]

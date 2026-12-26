@@ -131,6 +131,12 @@ pub enum Act {
     GoogleHere(String),
     /// A workspace shared with this person, as a workspace here: its folders come down (id).
     OpenShared(String),
+    /// A person of the workspace (by address) gets this role.
+    SetRole(String, fdl_core::remote::cloud::api::Role),
+    /// Who opens a collection (its id), its page.
+    ShowAccess(String),
+    /// Change who opens it.
+    SetAccess(String, fdl_core::remote::cloud::api::ChangeAccess),
     /// Ask, then make a new server key.
     RotateKey,
     UpgradeServer,

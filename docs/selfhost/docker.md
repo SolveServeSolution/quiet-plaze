@@ -58,7 +58,7 @@ OWN=1 web/build-cloud.sh cloud/selfhost/docker/site
 
 ## Google sign-in
 
-With this, anyone with a Google account at your company's domain can sign in to the server, and open and edit every collection on it. It needs Google Workspace: a plain Google account made with a company address is refused.
+With this, anyone with a Google account at your company's domain can sign in to the server, and open and edit every collection on it that isn't [limited to some](#people-and-access). It needs Google Workspace: a plain Google account made with a company address is refused.
 
 1. In [Google Cloud Console](https://console.cloud.google.com/), signed in with your company account, make a project. Under **Google Auth Platform**, set the audience to **Internal**.
 2. Under **Clients**, create an OAuth client of type **Desktop app**. No redirect address is needed.
@@ -83,13 +83,29 @@ With this, anyone with a Google account at your company's domain can sign in to 
 
 The machine must be able to reach Google.
 
-**One workspace.** The server is one workspace, as in Outline: every folder synced to it is in it, open to everyone who signs in. That includes the owner's: don't sync to this server what colleagues shouldn't see. Members can edit everything and add collections; only the owner renames and deletes them. `WORKSPACE_NAME` is what it is called (without it, your domain). Its logo, on the web, is `cloud/selfhost/docker/brand/logo.png` (square; none there: a letter).
+**One workspace.** The server is one workspace, as in Outline: every folder synced to it is in it, open to everyone who signs in until you [say otherwise](#people-and-access). That includes the owner's, from the moment it is synced. `WORKSPACE_NAME` is what it is called (without it, your domain). Its logo, on the web, is `cloud/selfhost/docker/brand/logo.png` (square; none there: a letter).
 
 **Coming from an earlier version** with several shared workspaces or a Personal one: once this version is deployed, all their folders are in the one workspace. Before deploying, take off the server (Settings › Sync, Remove from Cloud) any folder that wasn't shared with everyone and shouldn't be.
 
 **Joining.** On the web: open `https://<QUIET_DOMAIN>` and Sign in with Google. On a member's computer: Settings › Sync, turn on Cloud Sync, choose their own server, paste `https://<QUIET_DOMAIN>`, then Sign in with Google and Open on This Computer. Not on a phone yet.
 
-**Leaving.** Suspend the person's Google account: they can't sign in again, and a sign-in they already have runs out within 30 days. What they already have on their computer stays there.
+**Leaving.** Set the person to Suspended (below): they are signed out at once and can't sign in again. Suspend their Google account too; by itself that takes up to 30 days here, when the sign-in they have runs out. What they already have on their computer stays there.
+
+### People and access
+
+Settings › Sync › Shared Workspace › **People & access**, in the app and on the web. A person's role holds everywhere:
+
+| Role | |
+|---|---|
+| Owner | Everything. One: whoever has the server's key, or signs in as `OWNER_EMAIL` |
+| Admin | Opens and manages every collection, private ones too; deletes and restores them; changes people's roles, not the owner's or their own |
+| Member | Adds collections and manages those; the others as each allows. Everyone starts as one |
+| Viewer | Reads what they may open and changes nothing, whatever a collection says |
+| Suspended | Signed out, and not let in |
+
+Click a collection there, or choose **Who Can Open It…** in its … menu: **All members** can edit (as a new one starts), view, or have no access, and anyone can be given Manage, Can edit or Can view of their own, which counts instead. Someone who manages it can rename it and change who opens it.
+
+Taken back from someone, a collection leaves their browser; on their computer it stops syncing and the files stay. There are no groups, guests from outside the domain or public links.
 
 ## Back up
 

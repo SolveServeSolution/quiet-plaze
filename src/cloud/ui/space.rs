@@ -193,6 +193,21 @@ pub fn more(id: impl Into<SharedString>, items: Vec<(String, Act)>, danger: bool
         .into_any_element()
 }
 
+/// A choice's button, its options in a menu as [`more`]'s.
+pub fn picker(id: String, label: &str, items: Vec<(String, Act)>, danger: bool, on: &OnAct) -> Div { picked(id, items, danger, on, |b| b.label(label.to_string())) }
+/// [`picker`], its button as `look` has it.
+pub fn picked(id: String, items: Vec<(String, Act)>, danger: bool, on: &OnAct, look: impl FnOnce(Button) -> Button) -> Div {
+    let id = SharedString::from(id);
+    let at: std::rc::Rc<Cell<Bounds<Pixels>>> = Default::default();
+    let (on, at2, id2) = (on.clone(), at.clone(), id.clone());
+    let open = OPEN.with(|o| o.borrow().as_ref() == Some(&id));
+    div().relative().flex_none()
+        .child(look(Button::ghost(id.clone()).sized(ButtonSize::Sm).icon_end("chevron-down").has_popup().selected(open))
+            .on_click(move |_, w, cx| on(Act::Menu { id: id2.clone(), at: at2.get(), items: items.clone(), danger }, w, cx)))
+        .child(canvas(move |b, _, _| at.set(b), |_, _, _, _| {}).absolute().inset_0())
+        .children(crate::devtools::anchor_probe(id))
+}
+
 // ---- the account's bar
 
 thread_local! {
@@ -448,15 +463,7 @@ fn list(l: &LibrarySpace, o: &SpaceOpen, f: Option<&FolderSync>, on: &OnAct) -> 
     let sorts: Vec<(SpaceSort, &str)> = [(SpaceSort::Size, tr("按大小", "By size")), (SpaceSort::Name, tr("按名称", "By name")), (SpaceSort::Time, tr("按修改时间", "By date changed"))].into_iter()
         .chain((lst == SpaceList::History).then_some((SpaceSort::Versions, tr("按版本数", "By versions")))).collect();
     let sort_label = sorts.iter().find(|s| s.0 == sort).map_or(tr("按大小", "By size"), |s| s.1);
-    let pick = |pid: String, label: &str, items: Vec<(String, Act)>| {
-        let at: std::rc::Rc<Cell<Bounds<Pixels>>> = Default::default();
-        let (on, at2, id2) = (on.clone(), at.clone(), SharedString::from(pid.clone()));
-        let open = OPEN.with(|o| o.borrow().as_deref() == Some(pid.as_str()));
-        div().relative().flex_none()
-            .child(Button::ghost(SharedString::from(pid)).sized(ButtonSize::Sm).label(label.to_string()).icon_end("chevron-down").has_popup().selected(open)
-                .on_click(move |_, w, cx| on(Act::Menu { id: id2.clone(), at: at2.get(), items: items.clone(), danger: false }, w, cx)))
-            .child(canvas(move |b, _, _| at.set(b), |_, _, _, _| {}).absolute().inset_0())
-    };
+    let pick = |pid: String, label: &str, items: Vec<(String, Act)>| picker(pid, label, items, false, on);
     let controls = div().w_full().flex().flex_wrap().items_center().gap(px(8.)).child(div().relative().child(views).children(crate::devtools::anchor_probe("space-views"))).child(div().flex_1())
         .when(lst != SpaceList::Duplicates, |d| d
             .child(pick(format!("{id}-kind"), kind_label, kinds.iter().map(|(k, w)| (w.to_string(), Act::SpaceList(lst, *k, sort))).collect()))

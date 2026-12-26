@@ -136,6 +136,8 @@ pub enum Ask {
     OpenFile { key: String, path: String },
     /// That file opens with its conflict bars up, the first in view.
     OpenConflict { key: String, path: String },
+    /// What this person may do in a collection changed: the pages open follow.
+    Access,
     /// A conflict was settled: the open page's bars are read again.
     Settled,
     /// 镜像 of folder `key`, its form.
@@ -395,6 +397,10 @@ impl Cloud {
     /// A library from the cloud into a new folder at `into`, added as a top-level folder.
     pub fn download(library: &str, into: PathBuf, cx: &mut App) { real!(cx, backend::download(library, into, cx)); }
     /// Settings › Sync's account pieces (the desktop's runtime; the web client asks the service from the page).
+    /// A person of the company's workspace gets `role`; who opens collection `library`, asked and changed (cloud-teams.md).
+    pub fn set_role(email: &str, role: fdl_core::remote::cloud::api::Role, cx: &mut App) { real!(cx, backend::set_role(email, role, cx)); }
+    pub fn load_access(library: &str, cx: &mut App) { real!(cx, backend::load_access(library, cx)); }
+    pub fn change_access(library: &str, change: fdl_core::remote::cloud::api::ChangeAccess, cx: &mut App) { real!(cx, backend::change_access(library, change, cx)); }
     pub fn restore(library: &str, cx: &mut App) { real!(cx, backend::restore(library, cx)); }
     pub fn start_export(history: bool, cx: &mut App) { real!(cx, backend::start_export(history, cx)); }
     pub fn download_export(id: &str, cx: &mut App) { real!(cx, backend::download_export(id, cx)); }
@@ -648,6 +654,21 @@ fn fake_status(state: &str) -> CloudStatus {
 
 /// An end-to-end encrypted cloud folder this device can't name yet (no keys here): shown locked, never
 /// downloaded (under a made-up name it would come down as an empty 「Quiet」, then 「Quiet (2)」…).
+/// A folder of a collection this person may only view is read here and not changed (`Store::set_view_only`), one
+/// they may edit again is let go; one the server says nothing of now stays as it is. Called as the status changes.
+fn follow_access(cx: &mut App) {
+    use fdl_core::remote::cloud::api::Level;
+    let store = cx.global::<crate::shared_store::SharedStore>().clone();
+    let s = &cx.global::<Cloud>().status;
+    let held: Vec<(String, bool)> = s.folders.iter().filter_map(|f| match &f.library {
+        None => Some((f.key.clone(), false)),
+        // taken back: what stays here is this person's own files
+        Some(_) if matches!(f.state, SyncState::Attention(Reason::NotShared)) => Some((f.key.clone(), false)),
+        Some(l) => s.collections.iter().find(|c| c.id == *l).map(|c| (f.key.clone(), c.level == Level::View)),
+    }).collect();
+    if held.into_iter().filter(|(k, on)| store.set_view_only(k, *on)).count() > 0 { ask(Ask::Access, cx); }
+}
+
 pub fn locked(l: &fdl_core::remote::cloud::api::Library) -> bool { l.encrypted() && l.name.is_empty() }
 
 /// Where a cloud folder named `name` goes by default: 文稿/<name>, or `<name> (2)`… when that is taken.

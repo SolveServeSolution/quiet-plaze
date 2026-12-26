@@ -43,5 +43,9 @@ export const MIGRATIONS: { name: string; sql: string }[] = [
   {
     "name": "0011_workspace_everyone.sql",
     "sql": "-- A shared workspace everyone who may sign in is in (docs/design/cloud-teams.md), without their address on it.\n-- Those there before stay as they were: only who was added.\nALTER TABLE workspaces ADD COLUMN everyone INTEGER NOT NULL DEFAULT 0;\n"
+  },
+  {
+    "name": "0012_roles.sql",
+    "sql": "-- Roles on a self-hosted server (docs/design/cloud-teams.md): what a person is in its one workspace, by\n-- address (it may be there before they first sign in), and who may open or change each collection.\n-- No row: a member; a collection starts open to every member, as those there before were.\nALTER TABLE workspace_members ADD COLUMN role TEXT NOT NULL DEFAULT 'member';  -- admin, member, viewer, suspended\nALTER TABLE libraries ADD COLUMN access TEXT NOT NULL DEFAULT 'edit';          -- everyone else's: edit, view, none\nCREATE TABLE IF NOT EXISTS library_access (\n  library_id TEXT NOT NULL,\n  email TEXT NOT NULL,             -- lower case\n  level TEXT NOT NULL,             -- view, edit, manage: it wins over the collection's own\n  PRIMARY KEY (library_id, email)\n);\nCREATE INDEX IF NOT EXISTS library_access_email ON library_access(email);\n"
   }
 ];

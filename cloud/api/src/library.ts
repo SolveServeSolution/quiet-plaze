@@ -373,6 +373,9 @@ export class Library extends DurableObject<Env> {
     }
   }
 
+  /** Who may open it changed (team.ts): every feed closes and asks again, and those left out are refused. */
+  accessChanged() { for (const ws of this.ctx.getWebSockets()) { try { ws.close(4403, "access changed"); } catch { /* closed */ } } }
+
   /** The live feed: a WebSocket tagged with the device and the session, so its own moves aren't echoed back. */
   async fetch(req: Request): Promise<Response> {
     if (req.headers.get("Upgrade") !== "websocket") return new Response("expected a WebSocket", { status: 426 });

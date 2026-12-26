@@ -75,6 +75,8 @@ impl Workspace {
     pub(crate) fn follow_lock(&mut self, cx: &mut Context<Self>) {
         let locked = self.current_locked();
         let reading = self.current.as_deref().and_then(|id| self.entries.iter().find(|e| e.id == id)).is_some_and(|e| e.meta.reading || e.meta.html());
+        let view_only = self.current.as_deref().is_some_and(|id| self.store.lock_of(id) == Some(crate::store::LockedBy::ViewOnly));
+        if let Some(ed) = &self.editor && ed.read(cx).view_only != view_only { ed.update(cx, |e, _| e.view_only = view_only); }
         if let Some(ed) = &self.editor && ed.read(cx).locked != locked { ed.update(cx, |e, cx| e.set_locked(locked, reading, cx)); }
     }
 }

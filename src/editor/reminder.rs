@@ -672,6 +672,15 @@ mod tests {
     }
 
     #[test]
+    fn thai_chip_text() {
+        let now = t(2026, 10, 22, 10, 0);
+        assert_eq!(time_string_for(t(2026, 10, 23, 0, 0), false, now, Lang::Th), "พรุ่งนี้");
+        assert_eq!(time_string_for(t(2026, 10, 25, 9, 0), false, now, Lang::Th), "วันอาทิตย์นี้");
+        assert_eq!(time_string_for(t(2026, 10, 27, 9, 0), false, now, Lang::Th), "วันอังคารหน้า");
+        assert_eq!(time_string_for(t(2027, 1, 3, 9, 0), true, now, Lang::Th), "3/1/2027 09:00");
+    }
+
+    #[test]
     fn turkish_chip_text() {
         let now = t(2026, 10, 22, 10, 0);
         assert_eq!(time_string_for(t(2026, 10, 23, 0, 0), false, now, Lang::Tr), "Yarın");

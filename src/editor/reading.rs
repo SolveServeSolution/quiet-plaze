@@ -30,6 +30,9 @@ impl Editor {
         let t = if let Some(path) = self.html_file.clone() {
             crate::design::Toast::new(ToastKind::Info, crate::l10n::tr("HTML 文件只能阅读", "HTML files are read-only"))
                 .action(crate::l10n::tr("在浏览器中打开", "Open in Browser"), move |_, cx| cx.open_with_system(&path))
+        } else if self.view_only {
+            crate::design::Toast::new(ToastKind::Info, crate::l10n::tr("只能查看", "View only"))
+                .description(crate::l10n::tr("你可以阅读这个合集，不能修改", "You can read this collection but not change it"))
         } else if self.locked {
             let me = cx.entity().downgrade();
             crate::design::Toast::new(ToastKind::Info, crate::l10n::tr("已锁定", "Locked"))

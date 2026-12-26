@@ -111,6 +111,10 @@ export interface Library {
   plaintext_purged?: number | null;
   /** Self-hosted: the workspace it is shared in (`Workspace`); absent: nobody's but the owner's. */
   workspace?: string;
+  /** Self-hosted: what the asker may do in it; absent: everything (the owner). */
+  access?: Level;
+  /** Self-hosted: only those it was given to open it, with the owner and the admins. */
+  private?: true;
 }
 /** `GET /v1/libraries?deleted=1`: libraries deleted in the last 30 days, which can still be brought back. */
 export interface DeletedLibrary extends Library { deleted: number; purge_at: number }
@@ -216,13 +220,23 @@ export interface ServerInfo {
   /** Its people sign in with Google (docs/design/cloud-teams.md): the client to ask Google with (`client_id` the desktop's, empty without one; `web_client_id` its own site's), the company's domains. */
   google?: { client_id: string; web_client_id?: string; domains: string[] };
 }
+/** What a person is in a self-hosted server's workspace. Suspended: signed out, and not let in again. */
+export type Role = "owner" | "admin" | "member" | "viewer" | "suspended";
+/** What someone may do in a collection: read it; change what is in it; also rename it and say who opens it. */
+export type Level = "view" | "edit" | "manage";
 /**
- * The one workspace on a self-hosted team server: every collection on the server, shared with everyone who may
+ * The one workspace on a self-hosted team server: the collections the asker may open, and everyone who may
  * sign in (`GOOGLE_DOMAINS`). `role`: the asker's.
  */
-export interface Workspace { id: string; name: string; role: "owner" | "member"; everyone: boolean; libraries: string[]; members: WorkspaceMember[] }
+export interface Workspace { id: string; name: string; role: Role; everyone: boolean; libraries: string[]; members: WorkspaceMember[] }
 /** `name`: Google's, once they have signed in here; until then null. */
-export interface WorkspaceMember { email: string; name: string | null }
+export interface WorkspaceMember { email: string; name: string | null; picture: string | null; role: Role }
+/** `PUT /v1/workspaces/w_company/members/:email`, the owner's and the admins': the workspace after it. */
+export interface ChangeRole { role: Exclude<Role, "owner"> }
+/** `GET /v1/libraries/:id/access`, for those who manage it: what every member may do there, and those with a say of their own. */
+export interface LibraryAccess { everyone: "edit" | "view" | "none"; people: { email: string; level: Level }[] }
+/** `PATCH /v1/libraries/:id/access`: only what changes; a person's null: back to everyone's. */
+export interface ChangeAccess { everyone?: LibraryAccess["everyone"]; people?: Record<string, Level | null> }
 /** `GET /v1/workspaces`; `PATCH /v1/workspaces/w_company` renames it when `WORKSPACE_NAME` isn't set. */
 export interface Workspaces { workspaces: Workspace[] }
 export interface ChangeWorkspace { name?: string; everyone?: boolean; libraries?: string[]; members?: string[] }

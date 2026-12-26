@@ -513,9 +513,17 @@ impl LineWrapper {
 
     /// The byte offsets in `text` at which a line break is allowed.
     pub(crate) fn break_indices(text: &str) -> impl Iterator<Item = usize> {
-        icu_segmenter::LineSegmenter::new_for_non_complex_scripts(Default::default())
+        // quiet.md: Thai, Lao, Khmer and Burmese put no spaces between words, so where
+        // one ends comes from ICU's models; made once, as it is asked for every line.
+        // ๆ and ฯ stay with the word they follow, which the models miss.
+        static SEGMENTER: std::sync::LazyLock<icu_segmenter::LineSegmenterBorrowed<'static>> =
+            std::sync::LazyLock::new(|| {
+                icu_segmenter::LineSegmenter::new_lstm(Default::default())
+            });
+        SEGMENTER
             .segment_str(text)
             .filter(move |&ix| !Self::inside_hangul_word(text, ix))
+            .filter(move |&ix| !text[ix..].starts_with(['\u{0E46}', '\u{0E2F}']))
     }
 
     /// quiet.md: Korean puts spaces between words, so it wraps by word (어절)
@@ -1072,6 +1080,14 @@ mod tests {
         assert_eq!(breaks("（注意）你好！"), ["（注".len(), "（注意）".len(), "（注意）你".len()]);
         assert_eq!(breaks("تحديث البرنامج"), ["تحديث ".len()]);
         assert_eq!(breaks("שלום עולם"), ["שלום ".len()]);
+        let words = |text: &str| -> Vec<String> {
+            let mut at: Vec<usize> = breaks(text);
+            at.insert(0, 0);
+            at.push(text.len());
+            at.windows(2).map(|w| text[w[0]..w[1]].to_string()).collect()
+        };
+        assert_eq!(words("ย้ายเอกสารไปถังขยะ"), ["ย้าย", "เอกสาร", "ไป", "ถัง", "ขยะ"]);
+        assert_eq!(words("และอื่นๆ อีกมากมาย"), ["และ", "อื่นๆ ", "อีก", "มากมาย"]);
     }
 
     #[test]

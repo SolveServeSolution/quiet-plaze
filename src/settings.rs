@@ -262,7 +262,7 @@ pub(crate) fn font_info(family: &str, dl: Option<&crate::font_downloads::Entry>)
         let cjk = e.group == crate::font_downloads::Group::Cjk || e.id == "maple-mono-cn";
         // a Chinese font in the catalog covers simplified Chinese (tools/fonts/stage.py checks)
         let han = if cjk { 1. } else { 0. };
-        return Info { class: e.class(), latin: true, han, trad: cjk, kana: false, hangul: false, arabic: false, symbol: false, other_lang: false };
+        return Info { class: e.class(), latin: true, han, trad: cjk, kana: false, hangul: false, arabic: false, thai: false, symbol: false, other_lang: false };
     }
     let mut i = info(family).unwrap_or_else(|| guess(family));
     if let Some(c) = crate::font_classes::known(family) { i.class = c; }
@@ -273,7 +273,7 @@ pub(crate) fn font_info(family: &str, dl: Option<&crate::font_downloads::Entry>)
 /// Folded under 其他语言和符号: symbol faces, and faces for another script
 /// than the interface's (Arabic faces stay out for the Arabic interface).
 pub(crate) fn folded(i: &crate::font_classes::Info, lang: Lang) -> bool {
-    let own = match lang { Lang::Ar => i.arabic, Lang::Ko => i.hangul, Lang::Ja => i.kana, _ => false };
+    let own = match lang { Lang::Ar => i.arabic, Lang::Th => i.thai, Lang::Ko => i.hangul, Lang::Ja => i.kana, _ => false };
     i.symbol || i.other_lang && !own
 }
 
@@ -348,6 +348,7 @@ pub(crate) fn font_sample() -> &'static str {
         Lang::Ja => "いろはにほへと The quick brown fox",
         Lang::Ko => "다람쥐 헌 쳇바퀴 The quick brown fox",
         Lang::Ar => "أبجد هوز The quick brown fox",
+        Lang::Th => "เป็นมนุษย์สุดประเสริฐ The quick brown fox",
         _ => "The quick brown fox jumps",
     }
 }

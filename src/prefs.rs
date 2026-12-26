@@ -694,6 +694,7 @@ mod preference_tests {
             (r#"{"english":true,"language":"ko"}"#, Lang::Ko),
             (r#"{"english":true,"language":"ar"}"#, Lang::Ar),
             (r#"{"english":true,"language":"tr"}"#, Lang::Tr),
+            (r#"{"english":true,"language":"th"}"#, Lang::Th),
             (r#"{"english":true,"language":"xx"}"#, Lang::En),
         ] {
             let saved: Preferences = serde_json::from_str(json).unwrap();
@@ -720,6 +721,7 @@ mod preference_tests {
         }
         assert_eq!(lang_for_locale("fr_FR.UTF-8"), Some(Lang::Fr));
         assert_eq!(lang_for_locale("tr-TR"), Some(Lang::Tr));
+        assert_eq!(lang_for_locale("th-TH"), Some(Lang::Th));
         assert_eq!(lang_for_locale("C.UTF-8"), None);
     }
 

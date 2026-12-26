@@ -357,7 +357,16 @@ impl Workspace {
             let row = |id: &'static str, glyph: &'static str, label: &'static str| crate::design::MenuItem::new(id).icon(glyph).label(label);
             let (k, n) = (key.to_string(), name.clone());
             let on = crate::cloud::ui::act::on();
-            if synced && crate::cloud::sync_first() {
+            let s = crate::cloud::Cloud::status(cx);
+            // a company's collection: who opens it, for those who manage it; deleting it is the owner's and the admins'
+            let shared = s.folders.iter().find(|f| f.key == key).and_then(|f| f.library.as_deref()).and_then(|l| s.collections.iter().find(|c| c.id == l));
+            let remove = s.role().manages();
+            if let Some(c) = shared.filter(|c| c.level == fdl_core::remote::cloud::api::Level::Manage) {
+                cloud.push(row("rr-access", "user", tr("谁能打开…", "Who Can Open It…")).on_click(crate::cloud::ui::send(&on, Act::ShowAccess(c.id.clone()))));
+            }
+            if synced && !remove {
+                if !crate::cloud::sync_first() { cloud.push(row("rr-sync-off", "cloud-slash", tr("停止同步（本机文件保留）", "Stop syncing (files stay on this computer)")).on_click(crate::cloud::ui::send(&on, Act::Toggle(k, false)))) }
+            } else if synced && crate::cloud::sync_first() {
                 // A phone keeps every folder of the account: removing one removes it from the cloud, for every device.
                 cloud.push(row("rr-sync-remove", "bin", tr("从云端删除…", "Remove from the cloud…")).destructive(true).on_click(crate::cloud::ui::send(&on, Act::RemoveFromCloud(k, n))));
             } else if synced {
@@ -367,12 +376,14 @@ impl Workspace {
                 cloud.push(row("rr-sync-on", "cloud", tr("同步到云端", "Sync to the cloud")).on_click(crate::cloud::ui::send(&on, Act::Toggle(k, true))));
             }
         }
+        // on a server's own site the name is the collection's; on a computer, the folder's here
+        let level = cx.try_global::<crate::cloud::Cloud>().and_then(|_| crate::cloud::Cloud::folder(key, cx)?.library.clone()).map_or(fdl_core::remote::cloud::api::Level::Manage, |l| crate::cloud::Cloud::status(cx).level(&l));
         let shown = crate::folder_tops::Menu {
             key: key.to_string(), id: m.id.clone(), name, path, missing, create: m.from.is_none(), page,
             // 全部折叠 (#760): anything open inside it
             open_inside: self.entries.iter().any(|e| e.top == key && e.id != m.id && self.sidebar.read(cx).expanded.contains(&e.id)),
             history: crate::app::versions::folder_history_offered(key, cx),
-            can_rename: self.store.can_rename_folder_top(key), keeps_name: self.store.folder_top_keeps_name(key),
+            can_rename: self.store.can_rename_folder_top(key) && !(crate::platform::own_site() && level < fdl_core::remote::cloud::api::Level::Manage), keeps_name: self.store.folder_top_keeps_name(key),
             sort_row: (!page && !missing).then(|| self.folder_sort_row("rr-sort", crate::l10n::text("排序"), m.sub, sub.clone(), cx)),
             copy: if missing { vec![] } else { crate::copy_path::items(&m.id, false, self.closes_row_menu(cx)) },
             lock: crate::lock_ui::lock_row("rr-lock", &m.id, &self.store, self.window),

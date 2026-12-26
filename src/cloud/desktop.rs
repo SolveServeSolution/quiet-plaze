@@ -198,6 +198,8 @@ fn apply(e: Event, cx: &mut App) {
         Event::Server(info) => { rt.server = Some(info); rt.remember_seen() }
         Event::User(token, u) => if rt.token.as_deref() == Some(token.as_str()) && rt.home.load().user.as_ref() != Some(&u) { let _ = rt.home.update(|c| c.user = Some(u)); },
         Event::Page(url) => if crate::devtools::scripted() { eprintln!("devtools: open {url}") } else { cx.open_url(&url) },
+        Event::Access(library, a) => if let Some(v) = rt.access.as_mut().filter(|v| v.library == library) { v.access = Some(a) },
+        Event::Relist => rt.refresh_account(true),
         Event::Workspaces(token, w) => if rt.token.as_deref() == Some(token.as_str()) { rt.workspaces = w },
         // Whether an address takes Google sign-ins, found once it was left, changes nothing.
         Event::Setup(Some(Setup::Address { base, google: true, .. })) => if let Some(Setup::Address { base: b, google, .. }) = &mut rt.setup && *b == base { *google = true },
@@ -314,7 +316,7 @@ pub fn rebuild(cx: &mut App) {
     let e2ee = if signed_in { rt.e2ee.status() } else { Default::default() };
     // servers connected before and not now, offered back (not while connected and signed in to one)
     let known: Vec<String> = if server.is_some() && signed_in { vec![] } else { rt.known.iter().filter(|b| server.as_ref().is_none_or(|s| &s.base != *b)).cloned().collect() };
-    let mut status = CloudStatus { pending, account, usage: if signed_in && !member { rt.usage } else { None }, folders, elsewhere, paired, devices, sign_in_error, deleted, export, sign_ins, adding, server, setup: rt.setup.clone(), space, e2ee, known, sync_off: false, member, workspaces: if signed_in { rt.workspaces.clone() } else { vec![] } };
+    let mut status = CloudStatus { pending, account, usage: if signed_in && !member { rt.usage } else { None }, folders, elsewhere, paired, devices, sign_in_error, deleted, export, sign_ins, adding, server, setup: rt.setup.clone(), space, e2ee, known, sync_off: false, member, workspaces: if signed_in { rt.workspaces.clone() } else { vec![] }, collections: if signed_in { CloudStatus::collections_of(&rt.libraries) } else { vec![] }, access: rt.access.clone().filter(|_| signed_in) };
     // Signed out, the switch is off unless turned on to sign in, a server is being set up, or folders are still
     // linked (a server of one's own whose connection went: nobody finds their sync stopped without a word).
     status.sync_off = match status.account {
@@ -322,7 +324,7 @@ pub fn rebuild(cx: &mut App) {
         AccountState::SigningIn => false,
         AccountState::SignedOut => !rt.wanting && !crate::cloud::ui::own::choosing(&status) && c.folders.is_empty(),
     };
-    if cx.global::<Cloud>().status != status { cx.update_global::<Cloud, _>(|c, _| c.status = status); }
+    if cx.global::<Cloud>().status != status { cx.update_global::<Cloud, _>(|c, _| c.status = status); super::follow_access(cx) }
     // which cloud folder each folder here is, looked at off the main thread when either side changed
     if let Some((home, http, Some(token))) = ask {
         cx.update_global::<Cloud, _>(|c, _| c.pairs.0 = seen.clone());
@@ -501,7 +503,7 @@ pub fn sign_out(everywhere: bool, cx: &mut App) {
     rt.usage = None;
     rt.sign_ins.clear();
     if let Some((_, c)) = rt.adding.take() { c.store(true, Ordering::SeqCst) }
-    rt.sessions.clear(); rt.deleted.clear(); rt.workspaces.clear(); rt.export = None;
+    rt.sessions.clear(); rt.deleted.clear(); rt.workspaces.clear(); rt.access = None; rt.export = None;
     rt.e2ee.reset();
     rt.forget_seen();
     // signed out, the switch is off; the next sign-in turns it on again
@@ -842,6 +844,29 @@ pub fn restore(library: &str, cx: &mut App) {
     changed(cx)
 }
 
+/// What `f` answers is told, then the account is looked at again.
+fn team_action(name: &'static str, f: impl FnOnce(&local::Api) -> Result<Option<Event>, Error> + Send + 'static, cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    let Some(token) = rt.token.clone() else { return };
+    let tx = rt.events.clone();
+    runtime::account_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), name, move |api| { if let Some(e) = f(api)? { let _ = tx.send(e); } Ok(Some(Event::Relist)) });
+    changed(cx)
+}
+pub fn set_role(email: &str, role: api::Role, cx: &mut App) {
+    let Some((home, token)) = the(cx).and_then(|rt| Some((rt.home.clone(), rt.token.clone()?))) else { return };
+    let email = email.to_string();
+    team_action("cloud-role", move |api| { let mut w = vec![api.set_role(&email, role)?]; runtime::faces(&home, &*api.http, &mut w); Ok(Some(Event::Workspaces(token, w))) }, cx)
+}
+pub fn load_access(library: &str, cx: &mut App) {
+    let id = library.to_string();
+    if let Some(rt) = the(cx) { rt.access = Some(fdl_core::remote::cloud::status::AccessView { library: id.clone(), access: None }) }
+    team_action("cloud-access", move |api| { let a = api.access(&id)?; Ok(Some(Event::Access(id, a))) }, cx)
+}
+pub fn change_access(library: &str, change: api::ChangeAccess, cx: &mut App) {
+    let id = library.to_string();
+    team_action("cloud-access", move |api| { let a = api.change_access(&id, &change)?; Ok(Some(Event::Access(id, a))) }, cx)
+}
+
 /// Starts an export of every folder in the cloud (with older versions when `history`).
 pub fn start_export(history: bool, cx: &mut App) {
     let Some(rt) = the(cx) else { return };
@@ -884,7 +909,9 @@ pub fn moved(key: &str, path: &Path, cx: &mut App) {
     // The library takes the folder's name: the web and a phone name their folder after it, and
     // 「云端的其他文件夹」 lists it so.
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    if let Some(token) = rt.token.clone() && !name.is_empty() && rt.libraries.iter().find(|l| l.id == library).is_none_or(|l| l.name != name) {
+    // a company's collection takes its name from those who manage it; here it is only this folder's
+    let mine = rt.libraries.iter().find(|l| l.id == library).is_none_or(|l| l.access.is_none_or(|a| a == api::Level::Manage));
+    if let Some(token) = rt.token.clone().filter(|_| mine) && !name.is_empty() && rt.libraries.iter().find(|l| l.id == library).is_none_or(|l| l.name != name) {
         let home = rt.home.clone();
         runtime::account_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-rename", move |api| { local::rename_library(&home, api, &library, &name)?; Ok(None) });
         rt.refresh_account(true);

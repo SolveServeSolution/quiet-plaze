@@ -165,6 +165,9 @@ pub fn act(act: Act, window: &mut Window, cx: &mut App) {
                 ask_window(window, a, cx)
             }
         }
+        Act::SetRole(email, role) => Cloud::set_role(&email, role, cx),
+        Act::ShowAccess(lib) => { Cloud::load_access(&lib, cx); ask_window(window, Ask::ShowSync { open: true, sub: Some(page::Sub::Access) }, cx) }
+        Act::SetAccess(lib, change) => Cloud::change_access(&lib, change, cx),
         Act::RotateKey => ask_window(window, Ask::Confirm(Confirm::RotateKey), cx),
         Act::UpgradeServer => Cloud::upgrade_server(cx),
         Act::DismissSetup => Cloud::dismiss_setup(cx),

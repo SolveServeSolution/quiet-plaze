@@ -16,8 +16,8 @@ use crate::platform::{asset_url, fetch};
 /// (JetBrains Mono too: GPUI won't lay out code without the code font.)
 const FONTS: &[&str] = &["Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-SemiBold.ttf", "Inter-Bold.ttf", "JetBrainsMono-Regular.ttf"];
 /// …and the rest, fetched once the window is up (text in them is laid out again as they arrive);
-/// Arabic too, which no other font here has (العربية in the language list).
-const LATER_FONTS: &[&str] = &["Inter-Italic.ttf", "Inter-MediumItalic.ttf", "Inter-SemiBoldItalic.ttf", "Inter-BoldItalic.ttf", "JetBrainsMono-Italic.ttf", "JetBrainsMono-Bold.ttf", "NotoSansArabic-Regular.ttf"];
+/// Arabic and Thai too, which no other font here has (العربية and ไทย in the language list).
+const LATER_FONTS: &[&str] = &["Inter-Italic.ttf", "Inter-MediumItalic.ttf", "Inter-SemiBoldItalic.ttf", "Inter-BoldItalic.ttf", "JetBrainsMono-Italic.ttf", "JetBrainsMono-Bold.ttf", "NotoSansArabic-Regular.ttf", "NotoSansThai-Regular.ttf"];
 
 /// `?lib=<name>` picks `libraries/<name>.qmdb`; the page can also set
 /// `window.QUIET_MD_LIBRARY`.

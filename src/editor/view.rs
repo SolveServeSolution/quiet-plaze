@@ -462,6 +462,8 @@ pub struct Editor {
     /// 锁定 (lock_ui.rs): the page is locked, so read-only whatever the mode; its board stays in
     /// view mode, a 数据库 file's table takes no edits, and the reminder offers 解锁.
     pub locked: bool,
+    /// …because this person may only view it (a collection of a company's server): nothing to unlock.
+    pub view_only: bool,
     /// The 版本历史 drawer is open: Esc closes it (the window's capture
     /// handler never sees Esc — the editor's key binding takes it first).
     pub history_drawer: bool,
@@ -840,6 +842,7 @@ impl Editor {
             ro_doc: None,
             preview: false,
             locked: false,
+            view_only: false,
             history_drawer: false,
             diff_marks: None,
             block_fills: Default::default(),

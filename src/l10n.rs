@@ -11,14 +11,14 @@ use std::sync::atomic::{AtomicU8, Ordering};
 /// `ALL` keeps the variants' order: `LANG` holds a variant's index in it. Chinese strings are the keys:
 /// other languages look them up in `l10n` and fall back to English.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Lang { En, Zh, ZhTw, Ja, Ko, Fr, Es, Ar, Tr, Vi }
+pub enum Lang { En, Zh, ZhTw, Ja, Ko, Fr, Es, Ar, Tr, Vi, Th }
 
 impl Lang {
-    pub const ALL: [Lang; 10] = [Lang::En, Lang::Zh, Lang::ZhTw, Lang::Ja, Lang::Ko, Lang::Fr, Lang::Es, Lang::Ar, Lang::Tr, Lang::Vi];
+    pub const ALL: [Lang; 11] = [Lang::En, Lang::Zh, Lang::ZhTw, Lang::Ja, Lang::Ko, Lang::Fr, Lang::Es, Lang::Ar, Lang::Tr, Lang::Vi, Lang::Th];
     /// The `language` preference value.
-    pub fn code(self) -> &'static str { match self { Lang::Zh => "zh", Lang::ZhTw => "zh-TW", Lang::En => "en", Lang::Ja => "ja", Lang::Ko => "ko", Lang::Fr => "fr", Lang::Es => "es", Lang::Ar => "ar", Lang::Tr => "tr", Lang::Vi => "vi" } }
+    pub fn code(self) -> &'static str { match self { Lang::Zh => "zh", Lang::ZhTw => "zh-TW", Lang::En => "en", Lang::Ja => "ja", Lang::Ko => "ko", Lang::Fr => "fr", Lang::Es => "es", Lang::Ar => "ar", Lang::Tr => "tr", Lang::Vi => "vi", Lang::Th => "th" } }
     /// The language's own name, as Settings lists it.
-    pub fn name(self) -> &'static str { match self { Lang::Zh => "简体中文", Lang::ZhTw => "繁體中文", Lang::En => "English", Lang::Ja => "日本語", Lang::Ko => "한국어", Lang::Fr => "Français", Lang::Es => "Español", Lang::Ar => "العربية", Lang::Tr => "Türkçe", Lang::Vi => "Tiếng Việt" } }
+    pub fn name(self) -> &'static str { match self { Lang::Zh => "简体中文", Lang::ZhTw => "繁體中文", Lang::En => "English", Lang::Ja => "日本語", Lang::Ko => "한국어", Lang::Fr => "Français", Lang::Es => "Español", Lang::Ar => "العربية", Lang::Tr => "Türkçe", Lang::Vi => "Tiếng Việt", Lang::Th => "ไทย" } }
 }
 
 static LANG: AtomicU8 = AtomicU8::new(Lang::En as u8);
@@ -103,18 +103,18 @@ mod strings;
 /// `lang`'s column in `strings::Row` (none for Chinese and English, which are written in the source).
 #[cfg(not(target_family = "wasm"))]
 fn column(lang: Lang) -> Option<usize> {
-    match lang { Lang::ZhTw => Some(0), Lang::Ja => Some(1), Lang::Ko => Some(2), Lang::Fr => Some(3), Lang::Es => Some(4), Lang::Ar => Some(5), Lang::Tr => Some(6), Lang::Vi => Some(7), Lang::Zh | Lang::En => None }
+    match lang { Lang::ZhTw => Some(0), Lang::Ja => Some(1), Lang::Ko => Some(2), Lang::Fr => Some(3), Lang::Es => Some(4), Lang::Ar => Some(5), Lang::Tr => Some(6), Lang::Vi => Some(7), Lang::Th => Some(8), Lang::Zh | Lang::En => None }
 }
 
 #[cfg(not(target_family = "wasm"))]
 fn strings(lang: Lang) -> &'static [(&'static str, &'static str)] {
-    static LISTS: [std::sync::OnceLock<Vec<(&str, &str)>>; 8] = [const { std::sync::OnceLock::new() }; 8];
+    static LISTS: [std::sync::OnceLock<Vec<(&str, &str)>>; 9] = [const { std::sync::OnceLock::new() }; 9];
     column(lang).map_or(&[], |i| LISTS[i].get_or_init(|| strings::of(i).collect()).as_slice())
 }
 
 #[cfg(not(target_family = "wasm"))]
 pub fn get(lang: Lang, zh: &str) -> Option<&'static str> {
-    static MAPS: [std::sync::OnceLock<HashMap<&str, &str>>; 8] = [const { std::sync::OnceLock::new() }; 8];
+    static MAPS: [std::sync::OnceLock<HashMap<&str, &str>>; 9] = [const { std::sync::OnceLock::new() }; 9];
     let i = column(lang)?;
     MAPS[i].get_or_init(|| strings::of(i).collect()).get(zh).copied()
 }
@@ -133,7 +133,7 @@ pub async fn load(lang: Lang) -> bool {
 
 /// On the web each language is a file of its own beside the page (build.rs writes `l10n-<code>.bin`:
 /// `[u32 key length][key][u32 length][translation]…`, little-endian), fetched for the language in use
-/// before the window opens, or when Settings switches to it; the other eight stay out of the wasm.
+/// before the window opens, or when Settings switches to it; the other nine stay out of the wasm.
 #[cfg(target_family = "wasm")]
 mod web {
     use super::*;

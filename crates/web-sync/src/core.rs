@@ -146,6 +146,7 @@ impl Worker {
         self.home.update(|c| { c.user = Some(u); c.expired = false })?;
         self.user = Some(me.user.clone());
         let libs = api.libraries()?;
+        self.home.note_shared(&libs);
         Ok((me.user, me.usage, self.named(libs)))
     }
 
@@ -158,7 +159,9 @@ impl Worker {
             let _ = self.home.update(|c| c.user = Some(u));
             self.user = Some(me.user.clone());
         }
-        Ok((me.user, me.usage, self.named(api.libraries()?)))
+        let libs = api.libraries()?;
+        self.home.note_shared(&libs);
+        Ok((me.user, me.usage, self.named(libs)))
     }
 
     /// The libraries with an encrypted one's name opened (the service has it sealed, `meta`); left
@@ -303,6 +306,18 @@ impl Worker {
         let mut p = p.to_path_buf();
         for (from, to) in &self.moves { if let Ok(r) = p.strip_prefix(from) { p = if r.as_os_str().is_empty() { to.clone() } else { to.join(r) } } }
         p
+    }
+
+    /// The collections open here that a company's server no longer lists for this person (taken back from them,
+    /// or deleted) close: a browser keeps no copy of what they may not open. One with edits that never got there
+    /// stays, for the person to save them. The ones closed.
+    pub fn let_go(&mut self, libraries: &[Library]) -> Vec<String> {
+        if !self.home.self_hosted() { return vec![] }
+        let gone: Vec<Opened> = self.opened.iter().filter(|o| !libraries.iter().any(|l| l.id == o.id)).cloned().collect();
+        gone.into_iter().filter(|o| {
+            let left = fdl_core::api::sync::engine::unsynced(&Dir(o.path.clone()), &self.home.state_dir(&o.id)).unwrap_or_else(|_| vec!["?".into()]);
+            left.iter().all(|p| p.starts_with(".quiet/")) && self.close(&o.id).is_ok()
+        }).map(|o| o.id).collect()
     }
 
     /// Closes `id` here: its folder, what this browser knew of it and its conflict records go (the cloud keeps it).

@@ -122,7 +122,7 @@ async function selfRoute(req: Request, env: Env, ctx: ExecutionContext): Promise
     });
     if (m === "POST" && path === "/v1/pair") return json(await self.pairCode(env, base, who.session));
     if (m === "POST" && path === "/v1/selfhost/key") return json(await self.rotate(env, base));
-    return parts[1] === "workspaces" ? team.ownerRoute(req, env, parts) : null;
+    return parts[1] === "workspaces" || parts[1] === "libraries" && parts[3] === "access" ? team.ownerRoute(req, env, who, parts) : null;
   });
 }
 

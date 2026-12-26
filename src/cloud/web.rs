@@ -92,6 +92,8 @@ struct Page {
     site: Option<api::ServerInfo>,
     /// Its one workspace (cloud-teams.md), or none on a server only its key opens. None: not said yet.
     workspaces: Option<Vec<api::Workspace>>,
+    /// The collection whose page 谁能打开 is up, and who opens it.
+    access: Option<AccessView>,
     /// Its folders opened here this visit (one closed after stays closed).
     joined: HashSet<String>,
     /// When the workspaces alone were last asked for (`spaces_tick`).
@@ -713,11 +715,12 @@ fn rebuild(cx: &mut App) {
         save_shell(tops.iter().map(|(_, name, _, _)| name.clone()).collect(), user.as_ref());
         let signed_in = p.user.is_some();
         CloudStatus { account, usage: p.usage.filter(|_| !member), member, workspaces: if signed_in { p.workspaces.clone().unwrap_or_default() } else { vec![] }, setup: p.setup.clone().or_else(|| p.at_home()), folders, elsewhere, devices: if signed_in { p.devices.clone() } else { vec![] }, sign_ins: if signed_in && p.server.is_none() { p.sign_ins.clone() } else { vec![] },
-            deleted: if signed_in { p.deleted.clone() } else { vec![] }, export: if signed_in { p.export.clone() } else { None }, space: if signed_in { p.space.clone() } else { None }, pending: std::mem::take(&mut pending), e2ee: if signed_in { E2ee { recovering: p.recovering, recover_error: p.recover_error.clone() } } else { E2ee::default() }, server: p.server.clone(), ..Default::default() }
+            deleted: if signed_in { p.deleted.clone() } else { vec![] }, export: if signed_in { p.export.clone() } else { None }, space: if signed_in { p.space.clone() } else { None }, pending: std::mem::take(&mut pending), e2ee: if signed_in { E2ee { recovering: p.recovering, recover_error: p.recover_error.clone() } } else { E2ee::default() }, server: p.server.clone(),
+            collections: if signed_in { CloudStatus::collections_of(&p.libraries) } else { vec![] }, access: p.access.clone().filter(|_| signed_in), ..Default::default() }
     });
     let files = status.pending.iter().flat_map(|(k, l)| { let root = tops.iter().find(|t| &t.0 == k).map(|t| t.2.clone()); l.iter().filter_map(move |p| root.as_ref().map(|r| r.join(&p.path))) }).collect();
     cx.update_global::<Cloud, _>(|c, _| c.conflicted = files);
-    if cx.global::<Cloud>().status != status { cx.update_global::<Cloud, _>(|c, _| c.status = status); }
+    if cx.global::<Cloud>().status != status { cx.update_global::<Cloud, _>(|c, _| c.status = status); super::follow_access(cx) }
 }
 
 // ------------------------------------------------------------ Cloud's actions
@@ -1017,6 +1020,28 @@ pub fn close_space_list(_: &mut App) { PAGE.with(|p| { let mut p = p.borrow_mut(
 pub fn note_unused(_: &str, _: &str, _: Vec<(String, u64)>, _: &mut App) {}
 pub fn restore_file(_: &str, _: &str, _: &mut App) -> Task<anyhow::Result<()>> { Task::ready(Err(anyhow::anyhow!("restoring a file needs the folder on this device"))) }
 
+/// One request about the workspace's people; `took` puts its answer in the page, then the account is looked at again.
+fn team(method: &'static str, path: String, body: Option<serde_json::Value>, took: impl FnOnce(&mut Page, serde_json::Value) + 'static) {
+    wasm_bindgen_futures::spawn_local(async move {
+        match call(method, &path, body).await {
+            Ok(v) => { PAGE.with(|p| { let mut p = p.borrow_mut(); took(&mut p, v); p.status_changed = true; }); refresh_account() }
+            Err(e) => MAKE_FAILED.with(|f| *f.borrow_mut() = Some((crate::l10n::tr("没有改成", "That didn’t go through").into(), e))),
+        }
+    });
+}
+fn took_access(library: String) -> impl FnOnce(&mut Page, serde_json::Value) {
+    move |p, v| if let (Some(a), Ok(x)) = (p.access.as_mut().filter(|a| a.library == library), serde_json::from_value(v)) { a.access = Some(x) }
+}
+pub fn set_role(email: &str, role: api::Role, _: &mut App) {
+    team("PUT", api::member_path(email), Some(serde_json::json!({ "role": role })), |p, v| if let Ok(w) = serde_json::from_value(v) { p.workspaces = Some(vec![w]) })
+}
+pub fn load_access(library: &str, _: &mut App) {
+    PAGE.with(|p| { let mut p = p.borrow_mut(); p.access = Some(AccessView { library: library.into(), access: None }); p.status_changed = true; });
+    team("GET", format!("/v1/libraries/{library}/access"), None, took_access(library.into()))
+}
+pub fn change_access(library: &str, change: api::ChangeAccess, _: &mut App) {
+    team("PATCH", format!("/v1/libraries/{library}/access"), Some(serde_json::to_value(change).expect("encodes")), took_access(library.into()))
+}
 pub fn restore(library: &str, _: &mut App) {
     PAGE.with(|p| { let mut p = p.borrow_mut(); p.deleted.retain(|d| d.library.id != library); p.status_changed = true; });
     let path = format!("/v1/libraries/{library}/undelete");

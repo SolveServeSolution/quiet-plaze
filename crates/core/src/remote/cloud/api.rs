@@ -278,10 +278,51 @@ pub struct Library {
     /// On a server of one's own: the workspace it is shared in ([`Workspace`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
+    /// There, what the one asking may do in it ([`Level`]); None: everything (the owner, an older server).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<Level>,
+    /// There, only those it was given to open it, with the owner and the admins.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 impl Library {
     pub fn encrypted(&self) -> bool { self.enc.as_deref() == Some(ENC_E2EE) }
+}
+
+/// What someone may do in a collection of a server of one's own: read it; change what is in it; also rename it and say who opens it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level { View, Edit, Manage }
+
+/// What a person is in its workspace. A role this build doesn't know may do what a viewer may.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role { Owner, Admin, #[default] Member, Suspended, #[serde(other)] Viewer }
+
+impl Role {
+    /// Changes people's roles, and opens and manages every collection.
+    pub fn manages(self) -> bool { matches!(self, Role::Owner | Role::Admin) }
+}
+
+/// What a collection is to every member. One this build doesn't know: nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Everyone { Edit, View, #[serde(other)] None }
+
+/// `GET /v1/libraries/:id/access`: `people`: those with a say of their own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryAccess { pub everyone: Everyone, pub people: Vec<PersonAccess> }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonAccess { pub email: String, pub level: Level }
+
+/// `PATCH /v1/libraries/:id/access`: only what changes; a person's None: back to everyone's.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeAccess {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub everyone: Option<Everyone>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub people: std::collections::BTreeMap<String, Option<Level>>,
 }
 
 /// An end-to-end encrypted library's `enc`.
@@ -687,13 +728,19 @@ impl GoogleServer {
 /// The id a server of one's own knows its owner by; anyone else signed in to it is a member.
 pub const OWNER: &str = "u_owner";
 
-/// The one workspace of a company's server (cloud/api/src/team.ts): all its folders, open to everyone who may sign in there. `role`: the asker's, `owner` or `member`.
+/// The one workspace of a company's server (cloud/api/src/team.ts): the collections the one asking may open, and its people. `role`: the asker's.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Workspace { pub id: String, pub name: String, pub role: String, #[serde(default)] pub everyone: bool, pub libraries: Vec<String>, pub members: Vec<WorkspaceMember> }
+pub struct Workspace { pub id: String, pub name: String, #[serde(default)] pub role: Role, #[serde(default)] pub everyone: bool, pub libraries: Vec<String>, pub members: Vec<WorkspaceMember> }
 
 /// `name`: Google's, once they have signed in there.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkspaceMember { pub email: String, #[serde(default)] pub name: Option<String> }
+pub struct WorkspaceMember { pub email: String, #[serde(default)] pub name: Option<String>, #[serde(default)] pub picture: Option<String>, #[serde(default)] pub role: Role }
+
+/// `PUT` here changes the person's role (`{role}`).
+pub fn member_path(email: &str) -> String {
+    let e: String = email.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    format!("/v1/workspaces/w_company/members/{e}")
+}
 
 /// `GET /v1/workspaces`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

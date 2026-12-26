@@ -239,6 +239,9 @@ pub struct Config {
     /// The libraries shared with other people (cloud-teams.md), as last listed: a clash there is never settled by the later write.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub shared: std::collections::BTreeSet<String>,
+    /// Those of them this person may only view, as last listed: nothing goes up from here (`Options::pull_only`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub viewing: std::collections::BTreeSet<String>,
     /// Since when (ms) none of the account's folders has been encrypted, while this device still has the old keys ([`Home::keys_no_longer_needed`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plaintext_since: Option<u64>,
@@ -539,10 +542,12 @@ impl Home {
     }
 
     /// The last device log entry this device has seen (not secret, kept with its keys): the service can't roll it back.
-    /// Which of the account's folders are shared with other people, for the next sync of each.
+    /// Which of the account's folders are shared with other people, and which may only be viewed, for the next sync of each.
     pub fn note_shared(&self, libs: &[Library]) {
         let shared: std::collections::BTreeSet<String> = libs.iter().filter(|l| l.workspace.is_some()).map(|l| l.id.clone()).collect();
-        if self.load().shared != shared { let _ = self.update(|c| c.shared = shared); }
+        let viewing: std::collections::BTreeSet<String> = libs.iter().filter(|l| l.access == Some(api::Level::View)).map(|l| l.id.clone()).collect();
+        let c = self.load();
+        if c.shared != shared || c.viewing != viewing { let _ = self.update(|c| (c.shared, c.viewing) = (shared, viewing)); }
     }
 
     pub fn trusted(&self) -> Option<(u64, String)> { self.kept().and_then(|k| k.trusted) }
@@ -843,6 +848,11 @@ impl Api {
     pub fn libraries(&self) -> Result<Vec<Library>> { self.call::<Libraries>("GET", "/v1/libraries", None).map(|l| l.libraries) }
     /// The server's one workspace (cloud-teams.md); none on a server only its key opens.
     pub fn workspaces(&self) -> Result<Vec<api::Workspace>> { self.call::<api::Workspaces>("GET", "/v1/workspaces", None).map(|w| w.workspaces) }
+    /// Gives a person of it another role (the owner's and the admins' to do); the workspace after it.
+    pub fn set_role(&self, email: &str, role: api::Role) -> Result<api::Workspace> { self.call("PUT", &api::member_path(email), Some(serde_json::json!({ "role": role }))) }
+    /// Who opens a collection, for those who manage it; and changing that.
+    pub fn access(&self, id: &str) -> Result<api::LibraryAccess> { self.call("GET", &format!("/v1/libraries/{id}/access"), None) }
+    pub fn change_access(&self, id: &str, c: &api::ChangeAccess) -> Result<api::LibraryAccess> { self.call("PATCH", &format!("/v1/libraries/{id}/access"), Some(serde_json::to_value(c).expect("encodes"))) }
     pub fn create(&self, name: &str) -> Result<Library> { self.call("POST", "/v1/libraries", Some(serde_json::to_value(NewLibrary { name: name.into(), format: api::FORMAT, ..Default::default() }).expect("encodes"))) }
     pub fn remove(&self, id: &str) -> Result<()> { self.call::<serde_json::Value>("DELETE", &format!("/v1/libraries/{id}"), None).map(|_| ()) }
     /// The library's name, on every device that names its folder after it (the web, a phone's first download).
@@ -1441,7 +1451,7 @@ fn sync_inner(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused:
     // Who made the head: when, and whether on this computer (another app here: a preview, the CLI). In a folder
     // shared with people a computer's name says nothing (two of them have a "MacBook Pro"): only its id does.
     // shortcut: one's own second device counts as someone else there; tell people apart once a commit names its person.
-    let shared = run.home.load().shared.contains(&link.library);
+    let (shared, view_only) = { let c = run.home.load(); (c.shared.contains(&link.library), c.viewing.contains(&link.library)) };
     let other = |c: Option<&str>| c.and_then(|c| remote.commit_obj(c).ok()).map(|c| engine::Other { time: c.time, same_machine: c.device == run.device.id || !shared && conflict::same_computer(&c.device_name, &run.device.name, cfg!(target_family = "wasm")), shared });
     let mut o = Options::new(&copy, &message);
     o.record_conflict = Some(&record);
@@ -1457,6 +1467,7 @@ fn sync_inner(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused:
     o.own = Some(&own);
     o.first = if link.merge { First::Merge } else { First::Ask };
     o.retries = 5;
+    o.pull_only = view_only;
     o.too_large = api::MAX_FILE_BYTES;
     o.large = api::MAX_FILE_BYTES;
 
@@ -1485,7 +1496,7 @@ fn sync_inner(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused:
     if first_total.is_some() { o.on_file = Some(&on_file) }
     o.stop = Some(paused);
     // Batches only up to an empty or known remote: a first sync into files already there merges in one go.
-    let batched = !small && (head.is_none() || state.commit.is_some());
+    let batched = !small && !view_only && (head.is_none() || state.commit.is_some());
     let mut all = Outcome::default();
     if batched {
         // The plan follows the folder: before each batch, what is still to go is read again, so a
@@ -1525,7 +1536,7 @@ fn sync_inner(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused:
             return Ok((Done::Synced, all))
         }
     }
-    if state.commit.is_none() && first_total.is_none() && !pending.is_empty() {
+    if state.commit.is_none() && first_total.is_none() && !pending.is_empty() && !view_only {
         window.set((0, 0, bytes, here, bytes));
         o.on_sent = Some(&on_sent);
         progress(Phase::FirstUpload, 0, here, Some((0, bytes)));

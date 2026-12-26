@@ -16,10 +16,10 @@ mod core;
 mod common;
 
 /// A Chinese key and its translations in [`LANGS`]'s order, "" where there is none yet.
-pub type Row = (&'static str, [&'static str; 8]);
+pub type Row = (&'static str, [&'static str; 9]);
 /// The languages of a row's translations, by their `language` code (`Lang::code`).
 #[allow(dead_code)] // build.rs names the web's files by it
-pub const LANGS: [&str; 8] = ["zh-TW", "ja", "ko", "fr", "es", "ar", "tr", "vi"];
+pub const LANGS: [&str; 9] = ["zh-TW", "ja", "ko", "fr", "es", "ar", "tr", "vi", "th"];
 /// Every feature's strings, in this order. A text two templates fit (`refill_any` takes the first:
 /// `{} 项`, `这 {} 项`) has them both in `common`, in the order the tables always had them.
 pub const ALL: [&[Row]; 12] = [common::STRINGS, shell::STRINGS, folders::STRINGS, editor::STRINGS, table::STRINGS, board::STRINGS, sync::STRINGS, files::STRINGS, mobile_web::STRINGS, agent::STRINGS, design::STRINGS, core::STRINGS];

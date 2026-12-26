@@ -69,6 +69,31 @@ pub struct CloudStatus {
     /// The workspaces shared on the server: its owner's all, or a member's own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workspaces: Vec<super::api::Workspace>,
+    /// Its collections as this person has them, on this device or not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collections: Vec<Collection>,
+    /// Who opens one of them, while its page is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<AccessView>,
+}
+
+/// A collection of a company's server (cloud-teams.md).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Collection { pub id: String, pub name: String, pub level: super::api::Level, pub private: bool }
+
+/// Who opens collection `library`; `access` None until the server has said.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessView { pub library: String, pub access: Option<super::api::LibraryAccess> }
+
+impl CloudStatus {
+    /// What this person is on the server; its owner, or anyone with Quiet's own service: everything is theirs.
+    pub fn role(&self) -> super::api::Role { if self.member { self.workspaces.first().map_or(Default::default(), |w| w.role) } else { super::api::Role::Owner } }
+    /// What they may do in the cloud's folder `library`.
+    pub fn level(&self, library: &str) -> super::api::Level { self.collections.iter().find(|c| c.id == library).map_or(super::api::Level::Manage, |c| c.level) }
+    /// The collections among `libraries`: those shared in a workspace.
+    pub fn collections_of(libraries: &[Library]) -> Vec<Collection> {
+        libraries.iter().filter(|l| l.workspace.is_some()).map(|l| Collection { id: l.id.clone(), name: l.name.clone(), level: l.access.unwrap_or(super::api::Level::Manage), private: l.private }).collect()
+    }
 }
 
 /// What is left of end-to-end encryption (cloud-e2ee-removal.md): a folder still encrypted that no device

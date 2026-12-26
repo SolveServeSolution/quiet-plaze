@@ -44,6 +44,7 @@ impl Fail {
     /// `locked`, with what to unlock.
     pub fn at(e: anyhow::Error, at: &str) -> Fail {
         if let Some(l) = e.downcast_ref::<fdl_core::api::library::store::Locked>() {
+            if l.by == fdl_core::api::library::store::LockedBy::ViewOnly { return fail("locked", l.to_string()).hint("you may only view this collection: ask whoever manages it for edit access") }
             let what = if l.folder.is_empty() { l.title.clone() } else { l.folder.clone() };
             return fail("locked", l.to_string()).hint(format!("`quiet unlock` the {} {what:?} first", if l.folder.is_empty() { "item" } else { "folder" }));
         }

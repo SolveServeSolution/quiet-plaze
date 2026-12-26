@@ -853,9 +853,15 @@ impl SharedStore {
     pub fn lock_of(&self, id: &str) -> Option<LockedBy> {
         let mut sh = self.0.borrow_mut();
         match top_of_row(id) {
-            Some(k) => sh.tops.store(k).filter(|s| s.top_locked()).map(|_| LockedBy::Own),
+            Some(k) => sh.tops.store(k).and_then(|s| if s.view_only() { Some(LockedBy::ViewOnly) } else { s.top_locked().then_some(LockedBy::Own) }),
             None => sh.tops.store_of(id).and_then(|s| s.lock_of(id)),
         }
+    }
+    /// Top-level folder `key` only to view, or to change again (`Store::set_view_only`); whether that is new.
+    pub fn set_view_only(&self, key: &str, on: bool) -> bool {
+        let mut sh = self.0.borrow_mut();
+        let Some(s) = sh.tops.store(key).filter(|s| s.view_only() != on) else { return false };
+        match s.set_view_only(on) { Ok(()) => s.view_only() == on, Err(e) => { crate::logging::write(&format!("view only: {e:#}")); false } }
     }
     /// 锁定 / 解锁 `id`; a top-level folder's row, that folder as a whole.
     pub fn set_locked(&self, id: &str, on: bool) -> Result<()> {

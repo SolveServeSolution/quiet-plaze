@@ -31,7 +31,7 @@
 //
 // web/build-cloud.sh renames the files by content: the two names below are rewritten with them.
 
-import init, { QuietSync, seed, seed_backed, seed_dir, evict, keychain_seed } from "/a/quiet_sync.f8d7f77da0e5.js";
+import init, { QuietSync, seed, seed_backed, seed_dir, evict, keychain_seed } from "/a/quiet_sync.49d772afb1ea.js";
 import { fetchAll } from "/a/ahead.51dadeeda3cf.js";
 
 /**
@@ -230,7 +230,7 @@ async function handle(m) {
     }
     case "open": return openLibrary(m.library, m.made ? JSON.parse(m.made) : null);
     case "close": {
-      const s = libs.get(m.id); if (s) { stopLive(s); clearTimeout(s.timer); clearTimeout(s.retry); libs.delete(m.id); }
+      drop(m.id);
       unqueue(m.id);
       w.close(m.id); await flush(); return status();
     }
@@ -356,7 +356,7 @@ async function request(m) {
 // ---- Start: the copies from OPFS, who is signed in, the libraries to open.
 
 async function start(requested, google) {
-  await init({ module_or_path: new URL("/z/quiet_sync_bg.b1942278dd91.wasm", import.meta.url) });
+  await init({ module_or_path: new URL("/z/quiet_sync_bg.303aac163c6c.wasm", import.meta.url) });
   let n = 0;
   try {
     const root = await navigator.storage.getDirectory();
@@ -432,6 +432,10 @@ async function refreshAccount() {
   if (a.error) { if (a.error.kind === "auth") await expired(); return; }
   account = { ...(account ?? {}), user: a.user ?? account?.user, usage: a.usage, libraries: a.libraries };
   await followNames();
+  // A company's server: a collection taken back from this person leaves the browser.
+  const gone = JSON.parse(w.let_go(JSON.stringify(account.libraries)));
+  for (const id of gone) { drop(id); unqueue(id); }
+  if (gone.length) await flush();
   status();
 }
 
@@ -545,13 +549,16 @@ function live(id, s) {
     others(false);
     if (!libs.has(id) || s.closing) return;
     // Signed out on another device (the service closes the feed with 4401), or refused coming
-    // back: asked at once whether the session still holds, rather than at the next poll.
-    if (e.code === 4401 || !opened) later(refreshAccount);
+    // back: asked at once whether the session still holds, rather than at the next poll. 4403: what
+    // this person may do there changed.
+    if (e.code === 4401 || e.code === 4403 || !opened) later(refreshAccount);
     // Down: poll the head meanwhile, and come back later.
     const poll = setInterval(() => later(() => (signedOut ? clearInterval(poll) : sync(id, false))), POLL);
     setTimeout(() => { clearInterval(poll); live(id, s); }, s.backoff);
     s.backoff = Math.min(s.backoff * 2, MAX_BACKOFF);
   };
 }
+
+function drop(id) { const s = libs.get(id); if (s) { stopLive(s); clearTimeout(s.timer); clearTimeout(s.retry); libs.delete(id); } }
 
 function stopLive(s) { s.closing = true; if (s.ws) { const ws = s.ws; s.ws = null; ws.close(); } }

@@ -28,8 +28,8 @@ pub fn card_edges<E: Styled>(e: E, first: bool, last: bool) -> E {
     if last { e.rounded_b(r) } else { e }
 }
 
-pub fn caption(t: &'static str) -> Div {
-    div().px(px(4.)).text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 5.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::sidebar_section()).child(t)
+pub fn caption(t: impl Into<SharedString>) -> Div {
+    div().px(px(4.)).text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 5.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::sidebar_section()).child(t.into())
 }
 
 thread_local! {

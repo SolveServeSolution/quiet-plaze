@@ -14,6 +14,9 @@
 //! This computer remembers which files it marked (`Local::marked`), which is how it tells the two
 //! apart. Quiet's own changes to a marked file (a sync bringing another device's text, a link
 //! followed) lift the mark and put it back (`vfs::rename`).
+//!
+//! A library the person may only view (a collection of a company's server, cloud-teams.md) is held the
+//! same way as a whole, with nothing to unlock here ([`Store::set_view_only`]).
 
 use super::*;
 
@@ -26,6 +29,8 @@ pub enum LockedBy {
     Folder(String),
     /// In a locked top-level folder.
     Top,
+    /// In a library this person may only view: whoever manages it lets them edit, nothing here does.
+    ViewOnly,
 }
 
 /// The error a change to something locked gives: `err.downcast_ref::<Locked>()` tells it apart.
@@ -42,6 +47,7 @@ impl std::fmt::Display for Locked {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.by {
             // The top-level folder itself, refusing what would go in it: its own name once.
+            LockedBy::ViewOnly => write!(f, "「{}」只能查看，不能修改", if self.folder.is_empty() { &self.title } else { &self.folder }),
             LockedBy::Own => write!(f, "「{}」已锁定，解锁后才能修改", self.title),
             LockedBy::Top if self.title == self.folder => write!(f, "「{}」已锁定，解锁后才能修改", self.title),
             LockedBy::Folder(_) | LockedBy::Top => write!(f, "「{}」所在的文件夹「{}」已锁定，解锁后才能修改", self.title, self.folder),
@@ -57,11 +63,29 @@ impl Store {
         self.v5 && self.merged.borrow().get(meta::FOLDER_ITEM, "locked").and_then(|v| v.as_bool()).unwrap_or(false)
     }
 
-    /// Whether `id` is locked, and by what: itself first, then the nearest locked folder it is in.
+    /// The person here may only view this library ([`Self::set_view_only`]).
+    pub fn view_only(&self) -> bool { self.v5 && self.view_only }
+
+    /// This person may only view the library, or may change it again: kept on this computer
+    /// (`Local::view_only`), so the CLI and an agent's calls meet it too, and each file marked as 锁定 marks it.
+    pub fn set_view_only(&mut self, on: bool) -> Result<()> {
+        if self.view_only == on || !self.v5 { return Ok(()) }
+        let _lock = self.begin_write()?;
+        let mut local = self.read_local();
+        local.view_only = on;
+        self.save_local(&local)?;
+        self.local_written();
+        self.view_only = on;
+        self.mark_files(&self.pages());
+        Ok(())
+    }
+
+    /// Whether `id` is locked, and by what: a library only to view, then itself, then the nearest locked folder it is in.
     /// A 本机文件 (opened on its own) never is.
     pub fn lock_of(&self, id: &str) -> Option<LockedBy> {
         let m = self.index.get(id)?;
         if m.local() { return None }
+        if self.view_only() { return Some(LockedBy::ViewOnly) }
         if m.locked { return Some(LockedBy::Own) }
         self.held_by(id)
     }
@@ -69,6 +93,7 @@ impl Store {
     /// The lock on `id` from what it is in: the nearest locked folder, else a locked top-level folder.
     pub fn held_by(&self, id: &str) -> Option<LockedBy> {
         let m = self.index.get(id).filter(|m| !m.local())?;
+        if self.view_only() { return Some(LockedBy::ViewOnly) }
         let mut seen = HashSet::new();
         let mut p = m.parent.as_deref();
         while let Some(key) = p {
@@ -89,7 +114,7 @@ impl Store {
 
     /// The error for adding to (or taking from, or reordering) folder `parent` (`None`: the top).
     pub(super) fn ensure_open_folder(&self, parent: Option<&str>) -> Result<()> {
-        match parent { Some(p) => self.ensure_unlocked(p), None if self.top_locked() => Err(self.locked_error("", LockedBy::Top).into()), None => Ok(()) }
+        match parent { Some(p) => self.ensure_unlocked(p), None if self.view_only() => Err(self.locked_error("", LockedBy::ViewOnly).into()), None if self.top_locked() => Err(self.locked_error("", LockedBy::Top).into()), None => Ok(()) }
     }
 
     /// Something in folder `id` is locked itself (deleting the folder would delete it).
@@ -103,7 +128,7 @@ impl Store {
     fn locked_error(&self, id: &str, by: LockedBy) -> Locked {
         let name = |id: &str| self.index.get(id).map(|m| match &m.folder { Some(f) if !f.is_empty() => f.clone(), _ => stem_of(base_name(&m.rel)).to_string() }).unwrap_or_default();
         let top = || self.top_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let folder = match &by { LockedBy::Folder(f) => name(f), LockedBy::Top => top(), LockedBy::Own => String::new() };
+        let folder = match &by { LockedBy::Folder(f) => name(f), LockedBy::Top | LockedBy::ViewOnly => top(), LockedBy::Own => String::new() };
         let title = if id.is_empty() { top() } else { self.index.get(id).filter(|m| m.folder.is_none() && !m.named_by_file()).and_then(|_| self.parsed.get(id)).map(|p| p.2.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| name(id)) };
         Locked { title, by, folder }
     }
@@ -115,7 +140,7 @@ impl Store {
         anyhow::ensure!(!m.local(), "单独打开的文件不能锁定");
         anyhow::ensure!(!self.flat, "旧格式的文档库不能锁定");
         // What it is in locks it still: nothing changes, and it says so.
-        if !on && let Some(by) = self.held_by(id) { return Err(self.locked_error(id, by).into()) }
+        if (!on || self.view_only()) && let Some(by) = self.held_by(id) { return Err(self.locked_error(id, by).into()) }
         if self.index[id].locked == on { return Ok(()) }
         self.index.get_mut(id).unwrap().locked = on;
         self.save_index()?;
@@ -128,12 +153,15 @@ impl Store {
     pub fn set_top_locked(&mut self, on: bool) -> Result<()> {
         anyhow::ensure!(self.v5, "这个文件夹的格式太旧，不能整体锁定");
         let _lock = self.begin_write()?;
+        if self.view_only() { return Err(self.locked_error("", LockedBy::ViewOnly).into()) }
         if self.top_locked() == on { return Ok(()) }
         meta::commit_over(&self.top_dir, &self.me, &self.clock, &mut self.merged.borrow_mut(), vec![(meta::FOLDER_ITEM.to_string(), "locked".to_string(), if on { serde_json::Value::Bool(true) } else { serde_json::Value::Null })], &mut self.warnings)?;
-        let ids: Vec<String> = self.index.iter().filter(|(_, m)| m.folder.is_none() && !m.local()).map(|(k, _)| k.clone()).collect();
-        self.mark_files(&ids);
+        self.mark_files(&self.pages());
         Ok(())
     }
+
+    /// Every page of the library.
+    fn pages(&self) -> Vec<String> { self.index.iter().filter(|(_, m)| m.folder.is_none() && !m.local()).map(|(k, _)| k.clone()).collect() }
 
     /// The pages `id` is or holds (a folder: every page under it).
     fn ids_under(&self, id: &str) -> Vec<String> {
@@ -182,7 +210,7 @@ impl Store {
     /// device's lock marks the file, its unlock lifts the mark. The locks changed, for `list`'s
     /// entries.
     pub(super) fn mark_locks(&mut self, seen: &[(String, bool)], can_write: bool) -> Vec<(String, bool)> {
-        if !seen.iter().any(|(_, m)| *m) && !self.top_locked() && !self.index.values().any(|m| m.locked) && self.marked().is_empty() { return vec![] }
+        if !seen.iter().any(|(_, m)| *m) && !self.top_locked() && !self.view_only() && !self.index.values().any(|m| m.locked) && self.marked().is_empty() { return vec![] }
         let was = self.marked();
         let mut local = Local { marked: was.clone(), ..Default::default() };
         let mut relock = vec![];
@@ -323,6 +351,40 @@ mod tests {
         s.set_top_locked(false).unwrap();
         assert!(!crate::vfs::lock_flag(&s.path(&id)));
         s.save(&id, &doc("x")).unwrap();
+        drop(d);
+    }
+
+    #[test]
+    fn a_library_only_to_view_refuses_changes_and_unlocking() {
+        let (d, mut s) = lib("view");
+        let (id, own) = (s.create_from(&doc("Plan")).unwrap(), s.create_from(&doc("Own")).unwrap());
+        let folder = s.create_folder("Box", None).unwrap();
+        s.set_locked(&own, true).unwrap();
+        s.list();
+        s.set_view_only(true).unwrap();
+        assert!(crate::vfs::lock_flag(&s.path(&id)));
+        assert_eq!(by(s.save(&id, &doc("x"))), LockedBy::ViewOnly);
+        assert_eq!(by(s.rename(&id, "x")), LockedBy::ViewOnly);
+        assert_eq!(by(s.delete(&id, None)), LockedBy::ViewOnly);
+        assert_eq!(by(s.create_from(&doc("New"))), LockedBy::ViewOnly);
+        assert_eq!(by(s.create_from_in(&doc("New"), Some(&folder))), LockedBy::ViewOnly);
+        assert_eq!(by(s.create_folder("New", None)), LockedBy::ViewOnly);
+        for on in [true, false] { assert_eq!(by(s.set_locked(&id, on)), LockedBy::ViewOnly); assert_eq!(by(s.set_locked(&own, on)), LockedBy::ViewOnly); assert_eq!(by(s.set_top_locked(on)), LockedBy::ViewOnly); }
+        // a mark lifted outside (the Finder's 已锁定) unlocks nothing: it comes back
+        crate::vfs::set_lock_flag(&s.path(&id), false).unwrap();
+        s.list();
+        assert!(crate::vfs::lock_flag(&s.path(&id)) && s.is_locked(&id));
+        // read again (the CLI): still so, and nothing of it is in what syncs
+        let key = s.key.clone();
+        let mut again = Store::open_at(d.to_path_buf()).unwrap();
+        assert_eq!(again.key, key);
+        again.list();
+        assert_eq!(by(again.save(&id, &doc("x"))), LockedBy::ViewOnly);
+        // may edit again: what was locked by itself still is
+        s.set_view_only(false).unwrap();
+        assert!(!crate::vfs::lock_flag(&s.path(&id)) && crate::vfs::lock_flag(&s.path(&own)));
+        s.save(&id, &doc("x")).unwrap();
+        assert_eq!(by(s.save(&own, &doc("x"))), LockedBy::Own);
         drop(d);
     }
 

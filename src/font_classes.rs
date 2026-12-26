@@ -44,6 +44,7 @@ pub struct Info {
     pub kana: bool,
     pub hangul: bool,
     pub arabic: bool,
+    pub thai: bool,
     pub symbol: bool,
     /// Made for another script (Thai, Devanagari, Arabic …), Latin letters
     /// or not: listed with the symbols, folded, unless it is the interface's.
@@ -151,7 +152,7 @@ pub fn analyze(data: &[u8], index: u32, names: &[String]) -> Option<Info> {
     let (kana, hangul) = ("あア".chars().all(has), "가한".chars().all(has));
     // Korean or Japanese faces with little Chinese count as another script too
     let other_lang = han < 0.2 && (!latin || kana || hangul || other_script_name(names, latin));
-    Some(Info { class, latin, han, trad: "國這說".chars().all(has), kana, hangul, arabic: "بت".chars().all(has), symbol, other_lang })
+    Some(Info { class, latin, han, trad: "國這說".chars().all(has), kana, hangul, arabic: "بت".chars().all(has), thai: "กท".chars().all(has), symbol, other_lang })
 }
 
 static INFOS: RwLock<Option<Arc<FxHashMap<String, Info>>>> = RwLock::new(None);
@@ -205,7 +206,7 @@ fn scan_system() -> FxHashMap<String, Info> {
 pub fn guess(family: &str) -> Info {
     let class = known(family).unwrap_or_else(|| by_names(&[family.to_string()], false, family.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) || ["SC", "TC", "HK"].iter().any(|s| family.ends_with(s))));
     let cjk = class.cjk();
-    Info { class, latin: true, han: if cjk { 1. } else { 0. }, trad: cjk, kana: false, hangul: false, arabic: false, symbol: symbol_name(family), other_lang: !cjk && other_script_name(&[family.to_string()], true) }
+    Info { class, latin: true, han: if cjk { 1. } else { 0. }, trad: cjk, kana: false, hangul: false, arabic: false, thai: false, symbol: symbol_name(family), other_lang: !cjk && other_script_name(&[family.to_string()], true) }
 }
 
 #[cfg(test)]

@@ -59,15 +59,18 @@ fn sample(state: &str) -> CloudStatus {
 
 /// A company's server and its workspace: its owner's look, or a member's with one folder still to bring down.
 fn teams(s: &mut CloudStatus, member: bool) {
-    use fdl_core::remote::cloud::api::{GoogleServer, Workspace, WorkspaceMember};
+    use fdl_core::remote::cloud::api::{Everyone, GoogleServer, Level, LibraryAccess, PersonAccess, Role, Workspace, WorkspaceMember};
     let srv = s.server.as_mut().unwrap();
     (srv.base, srv.cloudflare) = ("https://sync.han.example".into(), false);
     let info = srv.info.as_mut().unwrap();
     (info.version, info.google) = ("docker".into(), Some(GoogleServer { client_id: String::new(), web_client_id: None, domains: vec!["han.example".into()] }));
-    let person = |n: &str| WorkspaceMember { email: format!("{}@han.example", n.to_lowercase()), name: Some(n.into()) };
-    let role = if member { "member" } else { "owner" };
+    let person = |n: &str, role: Role| WorkspaceMember { email: format!("{}@han.example", n.to_lowercase()), name: (n != "Lin").then(|| n.into()), picture: None, role };
+    let role = if member { Role::Member } else { Role::Owner };
     let here = s.folders.iter().find_map(|f| f.library.clone()).unwrap_or_default();
-    s.workspaces = vec![Workspace { id: "w_company".into(), name: "Han’s".into(), role: role.into(), everyone: true, libraries: vec![here, "lib-x".into()], members: vec![person("Mei"), person("Harvey")] }];
+    s.workspaces = vec![Workspace { id: "w_company".into(), name: "Han’s".into(), role, everyone: true, libraries: vec![here.clone(), "lib-x".into()], members: vec![person("Mei", Role::Member), person("Harvey", Role::Admin), person("Lin", Role::Viewer), person("Tao", Role::Suspended)] }];
+    let mine = |l: Level| if member { l } else { Level::Manage };
+    s.collections = vec![Collection { id: here, name: "Handbook".into(), level: mine(Level::Edit), private: false }, Collection { id: "lib-x".into(), name: "Payroll".into(), level: Level::Manage, private: true }];
+    s.access = Some(AccessView { library: "lib-x".into(), access: Some(LibraryAccess { everyone: Everyone::None, people: vec![PersonAccess { email: "mei@han.example".into(), level: Level::Manage }] }) });
     if member { s.member = true; s.usage = None; s.deleted.clear(); s.account = AccountState::SignedIn { email: "mei@han.example".into(), name: "Mei".into(), picture: None } }
 }
 
@@ -94,7 +97,7 @@ pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
         if matches!(*key, "own-google" | "own-shared" | "own-member") { team = team.child(s) } else if key.starts_with("own-") { own = own.child(s) } else { seg = seg.child(s) }
     }
     // the home, or one of its pages (the folded rows open on the home)
-    const SUBS: [(Option<page::Sub>, &str); 6] = [(None, "首页"), (Some(page::Sub::SignIns), "登录方式"), (Some(page::Sub::Devices), "登录的设备"), (Some(page::Sub::Space), "云端空间"), (Some(page::Sub::Export), "导出数据"), (Some(page::Sub::Conflicts), "待确认的改动")];
+    const SUBS: [(Option<page::Sub>, &str); 8] = [(None, "首页"), (Some(page::Sub::People), "成员与权限"), (Some(page::Sub::Access), "谁能打开"), (Some(page::Sub::SignIns), "登录方式"), (Some(page::Sub::Devices), "登录的设备"), (Some(page::Sub::Space), "云端空间"), (Some(page::Sub::Export), "导出数据"), (Some(page::Sub::Conflicts), "待确认的改动")];
     let sub = g.at(("sync-sub", 0)).min(SUBS.len() - 1);
     let mut subs = Segmented::new("sync-subs");
     for (i, (_, label)) in SUBS.iter().enumerate() {

@@ -81,7 +81,7 @@ def collect():
     return keys
 
 
-LANGS = ['zh_tw', 'ja', 'ko', 'fr', 'es', 'ar', 'tr', 'vi']
+LANGS = ['zh_tw', 'ja', 'ko', 'fr', 'es', 'ar', 'tr', 'vi', 'th']
 
 
 def translated(lang):

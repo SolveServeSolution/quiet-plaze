@@ -2583,7 +2583,7 @@ async function signInTeam(env, req, admit) {
   const b = await body(req), app = req.headers.get(P.headers.app) ?? "";
   const t = await tradeCode(env, b);
   const id = await google(env, t.id_token, t.nonce);
-  const as = admit(id);
+  const as = await admit(id);
   return as ? newSession(env, as, b, app, ip, " google") : open(env, "google", { ...id, join: false }, b, app, ip);
 }
 __name(signInTeam, "signInTeam");
@@ -3243,6 +3243,10 @@ CREATE TABLE allowlist (
   {
     "name": "0011_workspace_everyone.sql",
     "sql": "-- A shared workspace everyone who may sign in is in (docs/design/cloud-teams.md), without their address on it.\n-- Those there before stay as they were: only who was added.\nALTER TABLE workspaces ADD COLUMN everyone INTEGER NOT NULL DEFAULT 0;\n"
+  },
+  {
+    "name": "0012_roles.sql",
+    "sql": "-- Roles on a self-hosted server (docs/design/cloud-teams.md): what a person is in its one workspace, by\n-- address (it may be there before they first sign in), and who may open or change each collection.\n-- No row: a member; a collection starts open to every member, as those there before were.\nALTER TABLE workspace_members ADD COLUMN role TEXT NOT NULL DEFAULT 'member';  -- admin, member, viewer, suspended\nALTER TABLE libraries ADD COLUMN access TEXT NOT NULL DEFAULT 'edit';          -- everyone else's: edit, view, none\nCREATE TABLE IF NOT EXISTS library_access (\n  library_id TEXT NOT NULL,\n  email TEXT NOT NULL,             -- lower case\n  level TEXT NOT NULL,             -- view, edit, manage: it wins over the collection's own\n  PRIMARY KEY (library_id, email)\n);\nCREATE INDEX IF NOT EXISTS library_access_email ON library_access(email);\n"
   }
 ];
 
@@ -3864,6 +3868,7 @@ async function dropLibrary(a, user, id) {
   for (let k = 0; k < 4; k++) {
     const r = await env.DB.prepare("DELETE FROM file_versions WHERE rowid IN (SELECT rowid FROM file_versions WHERE library_id = ? LIMIT 5000)").bind(id).run();
     if ((r.meta.changes ?? 0) < 5e3) {
+      await env.DB.prepare("DELETE FROM library_access WHERE library_id = ?").bind(id).run();
       await env.DB.prepare("DELETE FROM libraries WHERE id = ? AND user_id = ?").bind(id, user).run();
       return true;
     }
@@ -3946,7 +3951,7 @@ var EXPORTS_PER_DAY = 5;
 function library(r, workspace) {
   const out = { id: r.id, name: r.name, format: r.format, head: r.head ?? null, created: r.created_at, updated: r.updated_at, bytes: r.bytes ?? 0, files: r.files ?? 0 };
   if (r.enc && r.enc !== "none") Object.assign(out, { enc: r.enc, meta: r.meta ?? null, plaintext_purged: r.plaintext_purged_at ?? null });
-  else if (workspace ?? r.workspace_id) out.workspace = workspace ?? r.workspace_id;
+  else if (workspace ?? r.workspace_id) Object.assign(out, { workspace: workspace ?? r.workspace_id, ...r.access === "none" ? { private: true } : {} });
   return out;
 }
 __name(library, "library");
@@ -4015,7 +4020,7 @@ __name(spaceFiles, "spaceFiles");
 var CLEAR_PATHS = 1e3;
 async function clearHistory(env, user, id, b = {}) {
   const db = env.DB;
-  const audit = /* @__PURE__ */ __name((detail) => db.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'clear_history', ?, ?)").bind(user, detail, now()), "audit");
+  const audit2 = /* @__PURE__ */ __name((detail) => db.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'clear_history', ?, ?)").bind(user, detail, now()), "audit");
   if (typeof b !== "object" || b === null || b.paths !== void 0 && !Array.isArray(b.paths) || b.deleted !== void 0 && typeof b.deleted !== "boolean" || b.internal !== void 0 && typeof b.internal !== "boolean") fail("bad_request", "paths, deleted, internal or before");
   const byFile = Array.isArray(b.paths) || b.deleted === true || b.internal === true;
   if (byFile && b.before !== void 0) fail("bad_request", "before, or by file: not both");
@@ -4025,13 +4030,13 @@ async function clearHistory(env, user, id, b = {}) {
     const forget = await env.LIBRARY.get(env.LIBRARY.idFromName(id)).clearFiles(id, user, { paths, deleted: b.deleted === true, internal: b.internal === true });
     const acct = account(env, user);
     for (let i = 0; i < forget.length; i += 5e3) await acct.forget(id, forget.slice(i, i + 5e3));
-    await audit(`${id} files`).run();
+    await audit2(`${id} files`).run();
     await acct.scheduleGc(user, 0, true, true);
     return space(env, user);
   }
   if (b.before !== void 0 && !(typeof b.before === "number" && Number.isFinite(b.before))) fail("bad_request", "before");
   const lib = await env.LIBRARY.get(env.LIBRARY.idFromName(id)).clearHistory(id, user, b.before);
-  if (lib.head && lib.removed.length) await audit(b.before === void 0 ? id : `${id} before ${b.before}`).run();
+  if (lib.head && lib.removed.length) await audit2(b.before === void 0 ? id : `${id} before ${b.before}`).run();
   await account(env, user).scheduleGc(user, 0, true, true);
   return space(env, user);
 }
@@ -4292,36 +4297,124 @@ async function signIn2(env, req) {
   if (!g) return fail("not_found", "this server has no Google sign-in: connect with its key (POST /v1/auth/pair)");
   env.GOOGLE_CLIENT_IDS = [g.client_id, g.web_client_id].filter(Boolean).join(",");
   const admin = await owner(env);
-  const r = await signInTeam(env, req, (id) => {
+  const r = await signInTeam(env, req, async (id) => {
     if (!id.hd || !g.domains.includes(id.hd.toLowerCase())) return fail("forbidden", `only Google accounts of ${g.domains.join(", ")} may sign in here`);
-    return address(env.OWNER_EMAIL) && address(id.email) === address(env.OWNER_EMAIL) ? { ...admin, email: id.email, name: id.name || admin.name, picture: id.picture } : null;
+    if (address(env.OWNER_EMAIL) && address(id.email) === address(env.OWNER_EMAIL)) return { ...admin, email: id.email, name: id.name || admin.name, picture: id.picture };
+    await renamed(env, id.subject, address(id.email));
+    if (await roleOf(env, address(id.email)) === "suspended") return fail("forbidden", "an admin has suspended this account here");
+    return null;
   });
   if (r.user.id === OWNER) await env.DB.prepare("UPDATE users SET email = ?, name = ?, picture = ? WHERE id = ?").bind(r.user.email, r.user.name, r.user.picture, OWNER).run();
   return r;
 }
 __name(signIn2, "signIn");
+var ROLES = ["admin", "member", "viewer", "suspended"];
+var LEVELS = ["view", "edit", "manage"];
+var EVERYONE = ["edit", "view", "none"];
+async function roleOf(env, email) {
+  const r = await env.DB.prepare("SELECT role FROM workspace_members WHERE workspace_id = ? AND email = ?").bind(COMPANY, email).first();
+  return r?.role ?? "member";
+}
+__name(roleOf, "roleOf");
+async function renamed(env, subject2, email) {
+  const was = address((await env.DB.prepare("SELECT u.email FROM identities i JOIN users u ON u.id = i.user_id WHERE i.provider = 'google' AND i.subject = ?").bind(subject2).first())?.email);
+  if (!was || was === email) return;
+  await env.DB.batch([
+    env.DB.prepare("UPDATE OR REPLACE workspace_members SET email = ? WHERE email = ?").bind(email, was),
+    env.DB.prepare("UPDATE OR REPLACE library_access SET email = ? WHERE email = ?").bind(email, was)
+  ]);
+}
+__name(renamed, "renamed");
+function levelOf(role, r) {
+  if (role === "admin" || role === "owner") return "manage";
+  const l = r.level ?? (r.access === "none" ? null : r.access);
+  return role === "viewer" ? l && "view" : role === "member" ? l : null;
+}
+__name(levelOf, "levelOf");
+async function visible(env, role, email, id) {
+  const rows = await env.DB.prepare(`SELECT l.*, a.level FROM libraries l LEFT JOIN library_access a ON a.library_id = l.id AND a.email = ? WHERE l.user_id = ? AND l.deleted_at IS NULL AND l.enc = 'none'${id ? " AND l.id = ?" : ""} ORDER BY l.created_at`).bind(email, OWNER, ...id ? [id] : []).all();
+  return rows.results.flatMap((row) => {
+    const level = levelOf(role, row);
+    return level ? [{ row, level }] : [];
+  });
+}
+__name(visible, "visible");
+var shown = /* @__PURE__ */ __name(({ row, level }) => ({ ...library(row, COMPANY), access: level }), "shown");
+var emailOf = /* @__PURE__ */ __name((s) => {
+  let e = "";
+  try {
+    e = address(decodeURIComponent(s));
+  } catch {
+  }
+  return e.length <= 254 && /^[^@\s]+@[^@\s]+$/.test(e) ? e : fail("bad_request", "email");
+}, "emailOf");
+var audit = /* @__PURE__ */ __name((env, who, kind, detail) => env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, ?, ?, ?)").bind(who.user, kind, detail.slice(0, 500), now()), "audit");
+async function changeRole(req, env, who, role, email, target) {
+  const next = (await body(req))?.role;
+  if (!ROLES.includes(next)) fail("bad_request", "role");
+  if (target === address(env.OWNER_EMAIL)) fail("bad_request", "the owner's role can't be changed");
+  if (role !== "owner" && target === email) fail("bad_request", "another admin changes your role");
+  const t = now();
+  await workspaces(env, role, email);
+  await env.DB.batch([
+    // A member is what everyone is: no row.
+    next === "member" ? env.DB.prepare("DELETE FROM workspace_members WHERE workspace_id = ? AND email = ?").bind(COMPANY, target) : env.DB.prepare("INSERT INTO workspace_members (workspace_id, email, role, added_at) VALUES (?, ?, ?, ?) ON CONFLICT(workspace_id, email) DO UPDATE SET role = excluded.role").bind(COMPANY, target, next, t),
+    audit(env, who, "role", `${next} ${target}`)
+  ]);
+  const users = (await env.DB.prepare("SELECT id FROM users WHERE lower(email) = ? AND id != ?").bind(target, OWNER).all()).results;
+  for (const u of users) {
+    if (next === "suspended") await revokeSessions(env, u.id, null, null, OWNER);
+    else await closeFeeds(env, OWNER, (await sessionsOf(env, u.id, "")).map((s) => s.id));
+  }
+  return json((await workspaces(env, role, email))[0]);
+}
+__name(changeRole, "changeRole");
+async function access(req, env, who, id) {
+  if (req.method === "PATCH") {
+    const b = await body(req) ?? {}, people2 = Object.entries(b.people ?? {}).map(([e, level]) => [emailOf(encodeURIComponent(e)), level]);
+    if (b.everyone !== void 0 && !EVERYONE.includes(b.everyone) || people2.length > 200 || people2.some(([, l]) => l !== null && !LEVELS.includes(l))) fail("bad_request", "everyone and people");
+    await env.DB.batch([
+      ...b.everyone !== void 0 ? [env.DB.prepare("UPDATE libraries SET access = ? WHERE id = ?").bind(b.everyone, id)] : [],
+      ...people2.map(([e, level]) => level === null ? env.DB.prepare("DELETE FROM library_access WHERE library_id = ? AND email = ?").bind(id, e) : env.DB.prepare("INSERT INTO library_access (library_id, email, level) VALUES (?, ?, ?) ON CONFLICT(library_id, email) DO UPDATE SET level = excluded.level").bind(id, e, level)),
+      audit(env, who, "library_access", `${id} ${JSON.stringify(b)}`)
+    ]);
+    await env.LIBRARY.get(env.LIBRARY.idFromName(id)).accessChanged();
+  } else if (req.method !== "GET") return fail("not_found", "no such route");
+  const [lib, people] = await env.DB.batch([
+    env.DB.prepare("SELECT access FROM libraries WHERE id = ?").bind(id),
+    env.DB.prepare("SELECT email, level FROM library_access WHERE library_id = ? ORDER BY email").bind(id)
+  ]);
+  return json({ everyone: lib.results[0].access, people: people.results });
+}
+__name(access, "access");
 var FOLDERS = 200;
 async function room(env) {
   const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM libraries WHERE user_id = ? AND deleted_at IS NULL").bind(OWNER).first();
   if ((r?.n ?? 0) >= FOLDERS) fail("bad_request", `a workspace has at most ${FOLDERS} folders`);
 }
 __name(room, "room");
-async function workspaces(env, role) {
+async function workspaces(env, role, email = "") {
   const name = await workspaceName(env);
   if (!name) return [];
   const t = now();
   await env.DB.prepare("INSERT INTO workspaces (id, name, everyone, created_at, updated_at) VALUES (?, ?, 1, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, everyone = 1, updated_at = excluded.updated_at WHERE name != excluded.name OR everyone != 1").bind(COMPANY, name, t, t).run();
-  const [libs, people] = await env.DB.batch([
-    env.DB.prepare("SELECT id FROM libraries WHERE user_id = ? AND deleted_at IS NULL AND enc = 'none' ORDER BY created_at").bind(OWNER),
-    env.DB.prepare("SELECT lower(email) AS email, name FROM users WHERE id != ? AND lower(email) != ? AND deleted_at IS NULL AND email != '' ORDER BY created_at").bind(OWNER, address(env.OWNER_EMAIL))
+  const [people, seats] = await env.DB.batch([
+    env.DB.prepare("SELECT lower(email) AS email, name, picture FROM users WHERE id != ? AND lower(email) != ? AND deleted_at IS NULL AND email != '' ORDER BY created_at").bind(OWNER, address(env.OWNER_EMAIL)),
+    env.DB.prepare("SELECT email, role FROM workspace_members WHERE workspace_id = ? AND email != ? ORDER BY added_at").bind(COMPANY, address(env.OWNER_EMAIL))
   ]);
+  const roles = new Map(seats.results.map((r) => [r.email, r.role]));
+  const members = people.results.map((m) => ({ email: m.email, name: m.name ?? null, picture: m.picture ?? null, role: roles.get(m.email) ?? "member" }));
+  const manages = role === "owner" || role === "admin", here = new Set(members.map((m) => m.email));
+  if (manages) {
+    for (const [e, r] of roles) if (r !== "member" && !here.has(e)) members.push({ email: e, name: null, picture: null, role: r });
+  }
   return [{
     id: COMPANY,
     name,
     role,
     everyone: true,
-    libraries: libs.results.map((l) => l.id),
-    members: people.results.map((m) => ({ email: m.email, name: m.name ?? null }))
+    libraries: (await visible(env, role, email)).map((l) => l.row.id),
+    members: members.filter((m) => manages || m.role !== "suspended")
   }];
 }
 __name(workspaces, "workspaces");
@@ -4329,14 +4422,20 @@ var nameOf = /* @__PURE__ */ __name((n) => {
   const s = typeof n === "string" ? n.trim().slice(0, 100) : "";
   return s || fail("bad_request", "name");
 }, "nameOf");
-async function ownerRoute(req, env, parts) {
+async function ownerRoute(req, env, who, parts) {
   const m = req.method, id = parts[2];
+  if (parts[1] === "libraries") {
+    if (parts.length !== 4 || !hasTeam(env) || !(await visible(env, "owner", "", id)).length) return fail("not_found", "no such library");
+    return access(req, env, who, id);
+  }
   if (!id) {
     if (m === "GET") return json({ workspaces: await workspaces(env, "owner") });
     if (m === "POST") fail("bad_request", "this server has one workspace");
     return fail("not_found", "no such route");
   }
-  if (parts.length !== 3 || id !== COMPANY || !hasTeam(env)) return fail("not_found", "no such workspace");
+  if (id !== COMPANY || !hasTeam(env)) return fail("not_found", "no such workspace");
+  if (m === "PUT" && parts[3] === "members" && parts.length === 5) return changeRole(req, env, who, "owner", "", emailOf(parts[4]));
+  if (parts.length !== 3) return fail("not_found", "no such route");
   if (m === "PATCH") {
     const b = await body(req) ?? {};
     if (b.name !== void 0) {
@@ -4349,11 +4448,15 @@ async function ownerRoute(req, env, parts) {
   return fail("not_found", "no such route");
 }
 __name(ownerRoute, "ownerRoute");
-var IN_LIBRARY = /* @__PURE__ */ new Set(["GET ", "GET head", "POST head", "POST commit", "POST changes", "POST restore", "GET log", "POST history", "GET live"]);
+var READS = ["GET ", "GET head", "POST changes", "GET log", "POST history", "GET live"];
+var WRITES = ["POST head", "POST commit", "POST restore"];
+var MAY = { view: new Set(READS), edit: /* @__PURE__ */ new Set([...READS, ...WRITES]), manage: /* @__PURE__ */ new Set([...READS, ...WRITES, "PATCH "]) };
 async function memberRoute(req, env, who, parts, to) {
   const m = req.method, path = parts.slice(1).join("/");
   if (!await env.ACCOUNT.get(env.ACCOUNT.idFromName(who.user)).take("requests", 1, P.requests_per_minute, 6e4)) fail("rate_limited", "too many requests", { retry_after: 10 });
   const u = await env.DB.prepare("SELECT id, email, name, picture FROM users WHERE id = ?").bind(who.user).first();
+  const email = address(u?.email), role = await roleOf(env, email);
+  if (role === "suspended") fail("unauthorized", "an admin has suspended this account here");
   if (m === "POST" && path === "auth/logout") {
     await revokeSessions(env, who.user, sessionId(who.session), null, OWNER);
     return json({});
@@ -4361,25 +4464,35 @@ async function memberRoute(req, env, who, parts, to) {
   if (m === "GET" && path === "sessions") return json({ sessions: await sessionsOf(env, who.user, who.session) });
   if (m === "DELETE" && parts[1] === "sessions" && parts.length <= 3 && !new URL(req.url).search) return json(await revokeSessions(env, who.user, parts[2] ?? null, who.session, OWNER));
   if (m === "GET" && path === "me") return json({ user: { id: u.id, email: u.email, name: u.name, picture: u.picture ?? null, plan: "member" }, usage: { current: 0, history: 0, quota: quota(env) }, limits: { max_file_bytes: P.max_file_bytes, max_files_per_library: P.max_files_per_library, upload_bytes_per_hour: P.upload_bytes_per_hour }, sign_ins: await signInsOf(env, who.user) });
-  if (m === "GET" && path === "workspaces") return json({ workspaces: await workspaces(env, "member") });
-  const shared = "user_id = ? AND deleted_at IS NULL AND enc = 'none'";
+  if (m === "GET" && path === "workspaces") return json({ workspaces: await workspaces(env, role, email) });
+  if (m === "PUT" && role === "admin" && parts[1] === "workspaces" && parts[2] === COMPANY && parts[3] === "members" && parts.length === 5) return changeRole(req, env, who, role, email, emailOf(parts[4]));
   if (m === "GET" && path === "libraries") {
-    if (new URL(req.url).searchParams.get("deleted") === "1") return json({ libraries: [] });
-    return json({ libraries: (await env.DB.prepare(`SELECT * FROM libraries WHERE ${shared} ORDER BY created_at`).bind(OWNER).all()).results.map((r) => library(r, COMPANY)) });
+    if (new URL(req.url).searchParams.get("deleted") === "1") return json({ libraries: role === "admin" ? (await deletedLibraries(env, OWNER)).filter((l) => !l.enc) : [] });
+    return json({ libraries: (await visible(env, role, email)).map(shown) });
   }
   if (m === "POST" && path === "libraries") {
+    if (role === "viewer") fail("owner_only", "a viewer can't make collections");
     const b = await body(req) ?? {};
     if (b.enc !== void 0 && b.enc !== "none") fail("bad_request", "a shared folder isn't end-to-end encrypted");
     if (b.workspace !== void 0 && b.workspace !== COMPANY) fail("not_found", "no such workspace");
     await room(env);
-    return to.create({ ...who, user: OWNER }, { ...b, workspace: COMPANY });
+    const made2 = await (await to.create({ ...who, user: OWNER }, { ...b, workspace: COMPANY })).json();
+    await env.DB.prepare("INSERT INTO library_access (library_id, email, level) VALUES (?, ?, 'manage')").bind(made2.id, email).run();
+    return json({ ...made2, access: "manage" }, 201);
   }
   if (parts[1] === "libraries" && parts[2]) {
-    if (!await env.DB.prepare(`SELECT 1 FROM libraries WHERE id = ? AND ${shared}`).bind(parts[2], OWNER).first()) fail("not_found", "no such library");
-    if (!IN_LIBRARY.has(`${m} ${parts.slice(3).join("/")}`)) fail("owner_only", "only the server's owner can do that to a shared folder");
-    return to.library({ ...who, user: OWNER }, parts[2], parts.slice(3));
+    const id = parts[2], rest = parts.slice(3).join("/");
+    if (role === "admin" && m === "POST" && rest === "undelete" && await env.DB.prepare("SELECT 1 FROM libraries WHERE id = ? AND user_id = ? AND enc = 'none'").bind(id, OWNER).first()) return json(await undeleteLibrary(env, OWNER, id));
+    const [lib] = await visible(env, role, email, id);
+    if (!lib) return fail("not_found", "no such library");
+    if (rest === "access" && lib.level === "manage") return access(req, env, who, id);
+    if (!MAY[lib.level].has(`${m} ${rest}`) && !(role === "admin" && m === "DELETE" && !rest)) fail("owner_only", lib.level === "view" ? "you can only view this collection" : "only those who manage this collection can do that");
+    return m === "GET" && !rest ? json(shown(lib)) : to.library({ ...who, user: OWNER }, id, parts.slice(3));
   }
-  if (parts[1] === "objects") return to.objects({ ...who, user: OWNER }, parts);
+  if (parts[1] === "objects") {
+    if (role === "viewer" && (m === "PUT" || parts[2] === "upload")) fail("owner_only", "a viewer can't change files");
+    return to.objects({ ...who, user: OWNER }, parts);
+  }
   return fail("owner_only", "only the server's owner can do that");
 }
 __name(memberRoute, "memberRoute");
@@ -5835,6 +5948,15 @@ var Library = class extends DurableObject4 {
       }
     }
   }
+  /** Who may open it changed (team.ts): every feed closes and asks again, and those left out are refused. */
+  accessChanged() {
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        ws.close(4403, "access changed");
+      } catch {
+      }
+    }
+  }
   /** The live feed: a WebSocket tagged with the device and the session, so its own moves aren't echoed back. */
   async fetch(req) {
     if (req.headers.get("Upgrade") !== "websocket") return new Response("expected a WebSocket", { status: 426 });
@@ -5996,7 +6118,7 @@ async function selfRoute(req, env, ctx) {
     });
     if (m === "POST" && path === "/v1/pair") return json(await pairCode(env, base, who.session));
     if (m === "POST" && path === "/v1/selfhost/key") return json(await rotate(env, base));
-    return parts[1] === "workspaces" ? ownerRoute(req, env, parts) : null;
+    return parts[1] === "workspaces" || parts[1] === "libraries" && parts[3] === "access" ? ownerRoute(req, env, who, parts) : null;
   });
 }
 __name(selfRoute, "selfRoute");

@@ -70,6 +70,7 @@ pub struct Button {
     label: Option<SharedString>,
     selected: bool,
     has_popup: bool,
+    muted: bool,
     disabled: bool,
     invalid: bool,
     click: Option<super::focus::Pick>,
@@ -82,7 +83,7 @@ element!(Button, parent);
 
 impl Button {
     pub fn new(id: impl Into<ElementId>, variant: ButtonVariant) -> Self {
-        Button { base: div().id(id), variant, size: ButtonSize::Default, icon: None, mark: None, editor: false, icon_end: None, label: None, selected: false, has_popup: false, disabled: false, invalid: false, click: None, on_wash: false, still: false, optical: false, autofocus: false }
+        Button { base: div().id(id), variant, size: ButtonSize::Default, icon: None, mark: None, editor: false, icon_end: None, label: None, selected: false, has_popup: false, muted: false, disabled: false, invalid: false, click: None, on_wash: false, still: false, optical: false, autofocus: false }
     }
     pub fn primary(id: impl Into<ElementId>) -> Self { Self::new(id, ButtonVariant::Primary) }
     pub fn outline(id: impl Into<ElementId>) -> Self { Self::new(id, ButtonVariant::Outline) }
@@ -110,6 +111,8 @@ impl Button {
     /// Opens a menu or a popover (`aria-haspopup`): it never sinks when pressed (shadcn's
     /// `active:not-aria-[haspopup]:translate-y-px`), so what hangs from it opens where it rests.
     pub fn has_popup(mut self) -> Self { self.has_popup = true; self }
+    /// Its words in `muted-foreground`: a choice at a row's right, quieter than the row's name.
+    pub fn muted(mut self) -> Self { self.muted = true; self }
     /// A ghost on a sidebar row that has its own hover wash: under the pointer and when on it takes
     /// `background` instead of `muted`, which on the wash over the glass sidebar reads as no step at
     /// all (docs/design/SHADCN_AUDIT.md).
@@ -146,6 +149,7 @@ impl RenderOnce for Button {
             ButtonVariant::Destructive => color::destructive(),
             ButtonVariant::Link => color::primary(),
             ButtonVariant::Secondary => color::secondary_foreground(),
+            _ if self.muted => color::muted_foreground(),
             _ => color::foreground(),
         };
         // `rounded-md`; `rounded-[min(var(--radius-md),8px)]` at xs and `…10px` at sm: 8 either way at R = 10

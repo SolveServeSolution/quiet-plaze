@@ -461,6 +461,9 @@ pub struct Options<'a> {
     /// common version), differently, isn't merged or settled by the later write: the library's stays where it is and
     /// this one goes beside it, under the name this gives (`周报 (Windows).md`), so the two are there to compare.
     pub both_kept: Option<&'a dyn Fn(&str) -> String>,
+    /// The remote takes nothing from here (a collection this person may only view): what changed here stays
+    /// here, and the remote's still comes.
+    pub pull_only: bool,
 }
 
 /// The remote head's maker, for [`Options::other`].
@@ -506,7 +509,7 @@ impl<'a> Options<'a> {
     /// Documents merged by block, asking on a first sync with files on both
     /// sides, three tries, GitHub's limits.
     pub fn new(conflict_copy: &'a dyn Fn(&str) -> String, message: &'a dyn Fn(&[String]) -> String) -> Self {
-        Options { merger: &DocMerger, conflict_copy, message, first: First::Ask, retries: 3, too_large: TOO_LARGE, large: LARGE, record_conflict: None, on_file: None, stop: None, on_sent: None, own: None, other: None, both_kept: None }
+        Options { merger: &DocMerger, conflict_copy, message, first: First::Ask, retries: 3, too_large: TOO_LARGE, large: LARGE, record_conflict: None, on_file: None, stop: None, on_sent: None, own: None, other: None, both_kept: None, pull_only: false }
     }
 }
 
@@ -819,6 +822,7 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
                 state.missing.insert(p, Missing { sha, why, tries, at: crate::time::now_ms() });
             }
             Act::Take(None) => { folder.remove(&p)?; out.downloaded.push(p) }
+            Act::Push if o.pull_only => {}
             Act::Push => { let bytes = if ours.contains_key(&p) { Some(folder.read(&p)?) } else { None }; push.insert(p, bytes); }
             Act::Merge(sha) => {
                 let mine = folder.read(&p)?;
@@ -902,6 +906,7 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     state.files = remote_files;
     for p in state.missing.keys() { state.files.remove(p); }
     out.missing = state.missing.iter().map(|(p, m)| (p.clone(), m.why.clone())).collect();
+    if o.pull_only { push.clear() }
     let mut changes = vec![];
     for (p, bytes) in push {
         let size = bytes.as_ref().map_or(0, |b| b.len() as u64);

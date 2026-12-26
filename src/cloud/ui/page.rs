@@ -25,11 +25,13 @@ pub struct Local { pub rows: std::collections::HashMap<String, String>, pub add:
 /// 设置 › 同步's own pages, each behind a row of the home (2026-12-09: the home keeps the account, the folders
 /// and these rows; what is rarely needed, or dangerous, is a page away).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sub { SignIns, Devices, Space, Export, Conflicts }
+pub enum Sub { SignIns, Devices, Space, Export, Conflicts, People, Access }
 
 impl Sub {
+    /// The page it is reached from, that going back leads to (None: the home).
+    pub fn parent(self) -> Option<Sub> { (self == Sub::Access).then_some(Sub::People) }
     pub fn title(self) -> &'static str {
-        match self { Sub::SignIns => tr("登录方式", "Ways to sign in"), Sub::Devices => tr("登录的设备", "Where you’re signed in"), Sub::Space => tr("云端空间", "Cloud storage"), Sub::Export => tr("导出数据", "Export your data"), Sub::Conflicts => tr("待确认的改动", "Edits to review") }
+        match self { Sub::SignIns => tr("登录方式", "Ways to sign in"), Sub::Devices => tr("登录的设备", "Where you’re signed in"), Sub::Space => tr("云端空间", "Cloud storage"), Sub::Export => tr("导出数据", "Export your data"), Sub::People => tr("成员与权限", "People & access"), Sub::Access => tr("谁能打开", "Who can open it"), Sub::Conflicts => tr("待确认的改动", "Edits to review") }
     }
 }
 
@@ -91,6 +93,8 @@ pub fn page(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>, input
                 Some(Sub::Space) => body.child(storage(s)).children(super::space::space(s.space.as_ref().unwrap_or(&Default::default()), s, on)),
                 Some(Sub::Export) => body.child(data(s.export.as_ref(), on)),
                 Some(Sub::Conflicts) => body.child(conflicts(s, on)),
+                Some(Sub::People) => super::shared::people(s, on).into_iter().fold(body, |b, g| b.child(g)),
+                Some(Sub::Access) => super::shared::access(s, on).into_iter().fold(body, |b, g| b.child(g)),
             },
             AccountState::SigningIn => body.child(signing_in(on)).children(local.map(|l| folders(s, view, on, Some(l)))),
             _ => body.child(crate::cloud::ui::own::disconnected(srv, s, on, inputs)).children(local.map(|l| folders(s, view, on, Some(l)))),
@@ -106,6 +110,8 @@ pub fn page(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>, input
             Some(Sub::Space) => body.child(storage(s)).children(super::space::space(s.space.as_ref().unwrap_or(&Default::default()), s, on)),
             Some(Sub::Export) => body.child(data(s.export.as_ref(), on)),
             Some(Sub::Conflicts) => body.child(conflicts(s, on)),
+            // a company's server alone has them
+            Some(Sub::People | Sub::Access) => body,
         },
         AccountState::Expired { email } => body.child(account("", email, None, s, on)).child(folders(s, view, on, local)).child(footer(on)),
     }
@@ -464,7 +470,7 @@ pub fn folders(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>) ->
     }
     if signed_in && !s.deleted.is_empty() {
         rows.push(fold(Fold::Deleted, view.deleted, crate::localized_format!("最近删除（{}）", "Recently removed ({})", s.deleted.len()), true));
-        if view.deleted { rows.extend(s.deleted.iter().map(|d| deleted_row(d, on).pl(px(24.)).into_any_element())) }
+        if view.deleted { rows.extend(s.deleted.iter().map(|d| deleted_row(d, s.member, on).pl(px(24.)).into_any_element())) }
     }
     if rows.is_empty() { return div() }
     group("sync-folders", Some(if crate::platform::own_site() { tr("合集", "Collections") } else { tr("文件夹", "Folders") }), rows)
@@ -514,7 +520,8 @@ pub fn devices_of(list: &[Session], on: &OnAct, own: bool) -> Div {
 }
 
 /// A folder removed from the cloud, kept 30 days: name, size, when, how long is left, and 找回.
-pub fn deleted_row(d: &DeletedLibrary, on: &OnAct) -> Div {
+/// `member`: an admin of someone's server, who may bring it back and not delete it for good.
+pub fn deleted_row(d: &DeletedLibrary, member: bool, on: &OnAct) -> Div {
     let l = &d.library;
     // rounded up and capped: a folder removed just now has 30 days left, as the confirmation said, even with this clock a little behind the server
     let left = d.purge_at.saturating_sub(crate::time::now_ms()).div_ceil(86_400_000).clamp(1, 30);
@@ -523,7 +530,7 @@ pub fn deleted_row(d: &DeletedLibrary, on: &OnAct) -> Div {
     div().w_full().child(Item::new(l.name.clone()).description(Some(desc))
         .child(Button::outline(SharedString::from(format!("sync-restore-{}", l.id))).sized(ButtonSize::Sm).label(tr("找回", "Restore"))
             .on_click(send(on, Act::Restore(l.id.clone()))))
-        .child(super::space::more(format!("sync-deleted-more-{}", l.id), vec![(tr("永久删除…", "Delete Permanently…").into(), Act::Ask(super::space::Ask::Purge { lib: l.id.clone(), name: l.name.clone() }))], true, on)))
+        .when(!member, |i| i.child(super::space::more(format!("sync-deleted-more-{}", l.id), vec![(tr("永久删除…", "Delete Permanently…").into(), Act::Ask(super::space::Ask::Purge { lib: l.id.clone(), name: l.name.clone() }))], true, on))))
 }
 
 /// 导出数据: every folder in the cloud as one zip, made on the server; while it is made a spinner, then

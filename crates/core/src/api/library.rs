@@ -11,7 +11,7 @@ pub mod pins { pub use crate::pins::{keys_for, sorted, top_key}; }
 pub mod search { pub use crate::search::{Index, SearchOptions, pick_tag, tag_counts, tag_line, tag_prefix}; }
 pub mod shown { pub use crate::shown::{Survey, skips_dir, survey}; }
 pub mod spaces { pub use crate::spaces::{Space, Spaces}; }
-pub mod store { pub use crate::store::{Entry, InfoRow, Locked, PageWidth, Place, Store, TRASH_DAYS, TrashEntry}; }
+pub mod store { pub use crate::store::{Entry, InfoRow, Locked, LockedBy, PageWidth, Place, Store, TRASH_DAYS, TrashEntry}; }
 pub mod top_folders { pub use crate::top_folders::{AddError, RenameError, TopFolder, TopFolderEntry, TopFolders}; }
 pub mod versions { pub use crate::versions::{Version, clamp_limit}; }
 pub mod writers { pub use crate::writers::parse; }

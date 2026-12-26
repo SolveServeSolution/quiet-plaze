@@ -105,9 +105,9 @@ impl Workspace {
         let tops = self.store.shown_tops();
         if own && !self.batch.read(cx).on() {
             fixed = fixed.child(self.sidebar_section(1, crate::l10n::tr("合集", "Collections"), cx).child(div().flex_1())
-                .child(Button::ghost("section-add").sized(ButtonSize::Xs).on_wash().icon("plus").mr(px(4.))
+                .when(crate::cloud::Cloud::status(cx).role() != fdl_core::remote::cloud::api::Role::Viewer, |d| d.child(Button::ghost("section-add").sized(ButtonSize::Xs).on_wash().icon("plus").mr(px(4.))
                     .tip(crate::l10n::tr("新建合集", "New Collection"), Some(crate::shortcuts::hint("workspace::OpenFolder", "⌘ + ⇧ + O")))
-                    .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.open_folder_dialog(window, cx)))));
+                    .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.open_folder_dialog(window, cx))))));
         }
         if own && self.sidebar.read(cx).folded[1] && !self.batch.read(cx).on() {
         } else if tops.is_empty() {

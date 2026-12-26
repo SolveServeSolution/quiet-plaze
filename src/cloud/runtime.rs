@@ -84,6 +84,10 @@ pub enum Event {
     Page(String),
     /// The workspaces shared on it, asked with this session.
     Workspaces(String, Vec<api::Workspace>),
+    /// Who opens a collection, asked or after a change.
+    Access(String, api::LibraryAccess),
+    /// A live feed came back, or was refused: what this person may open there may have changed.
+    Relist,
     /// Setting up a server of one's own: a deploy's step under way ([`Setup`]), a link to show, or what went wrong.
     Setup(Option<fdl_core::remote::cloud::status::Setup>),
     /// Connected to (or deployed and connected to) the server at this address: sync with it from now on.
@@ -166,6 +170,8 @@ pub struct Runtime {
     /// The person's own server's account of itself (None: Quiet's service, or not asked yet).
     pub server: Option<api::ServerInfo>,
     pub workspaces: Vec<api::Workspace>,
+    /// The collection whose page 谁能打开 is up, and who opens it.
+    pub access: Option<fdl_core::remote::cloud::status::AccessView>,
     /// Setting up or connecting to a server of one's own, or adding a device to it (the Sync page shows it).
     pub setup: Option<fdl_core::remote::cloud::status::Setup>,
     /// Servers of one's own connected to before (`local::known_servers`), read at start and on a switch.
@@ -197,7 +203,7 @@ impl Runtime {
         let rt = Runtime {
             http, home, events: tx, token: None, device: None, workers: HashMap::new(), states: HashMap::new(),
             usage: None, libraries: vec![], sessions: vec![], deleted: vec![], export: None, space: None, signing_in: None, sign_ins: vec![], adding: None, sign_in_error: None, joining: vec![], linking: Default::default(), last_account: None, account_retry: None, account_busy: Default::default(), last_focus_pull: None, e2ee: Default::default(), off: false, wanting: false,
-            server: None, workspaces: vec![], setup: None, known: vec![], cloudflare: false,
+            server: None, workspaces: vec![], access: None, setup: None, known: vec![], cloudflare: false,
         };
         (rt, rx)
     }
@@ -215,7 +221,7 @@ impl Runtime {
         self.e2ee = Default::default();
         self.known = local::known_servers(&self.home.data);
         self.cloudflare = false;
-        self.workspaces.clear();
+        self.workspaces.clear(); self.access = None;
         self.states.clear(); self.libraries.clear(); self.sessions.clear(); self.deleted.clear(); self.sign_ins.clear(); self.joining.clear(); self.linking.clear();
         boot(self.home.clone(), self.events.clone());
     }
@@ -320,7 +326,7 @@ impl Runtime {
             };
             if home.self_hosted() {
                 if let Some(info) = api.status().ok().and_then(|s| s.server) { let _ = tx.send(Event::Server(info)); }
-                if let Ok(w) = api.workspaces() { let _ = tx.send(Event::Workspaces(token.clone(), w)); }
+                if let Ok(mut w) = api.workspaces() { faces(&home, &*api.http, &mut w); let _ = tx.send(Event::Workspaces(token.clone(), w)); }
             }
             let mut libraries = api.libraries().map_err(|e| log(&format!("cloud: the account's folders: {e}"))).ok();
             // an encrypted folder's name is sealed: opened here, or left empty (locked: no keys here yet);
@@ -529,9 +535,12 @@ fn live_loop(ctx: &Ctx, library: &str, tx: &Sender<Cmd>, stop: &AtomicBool, othe
     // Across reconnects: a feed that can't connect at all (a network that lets no WebSocket through)
     // still pulls every minute, not only once the backoff has grown past one.
     let mut polled = Instant::now();
+    // A server of one's own closes the feed when who may open the folder changes (team.ts): asked again once it answers.
+    let mut dropped = false;
     while !stop.load(Ordering::SeqCst) {
         match live::connect(&ctx.home.base, &ctx.token, &app, library) {
             Ok(mut feed) => {
+                if std::mem::replace(&mut dropped, true) && ctx.home.self_hosted() { let _ = ctx.events.send(Event::Relist); }
                 backoff = Duration::from_secs(1);
                 let mut pinged = Instant::now();
                 loop {
@@ -546,7 +555,7 @@ fn live_loop(ctx: &Ctx, library: &str, tx: &Sender<Cmd>, stop: &AtomicBool, othe
                 }
             }
             // The sync thread finds these out and says so; the feed has nothing more to try.
-            Err(Error::Auth(_) | Error::NotFound(_) | Error::Upgrade) => return,
+            Err(Error::Auth(_) | Error::NotFound(_) | Error::Upgrade) => { if dropped && ctx.home.self_hosted() { let _ = ctx.events.send(Event::Relist); let _ = tx.send(Cmd::Pull); } return }
             Err(_) => {}
         }
         // Down: nobody is known to be there; poll the head meanwhile, and come back later.
@@ -752,12 +761,20 @@ fn fetch_avatar(home: &Home, http: &(dyn Http + Send + Sync), url: &str) {
     let req = fdl_core::remote::Request { method: "GET".into(), url: url.into(), headers: vec![], body: None };
     match http.send(req) {
         Ok(r) if r.status == 200 && !r.body.is_empty() => {
-            if let Some(dir) = path.parent() { let _ = std::fs::remove_dir_all(dir); let _ = std::fs::create_dir_all(dir); }
+            if let Some(dir) = path.parent() { let _ = std::fs::create_dir_all(dir); }
             let tmp = path.with_extension("part");
             if std::fs::write(&tmp, &r.body).is_ok() { let _ = std::fs::rename(&tmp, &path); }
         }
         Ok(r) => log(&format!("cloud: avatar: HTTP {}", r.status)),
         Err(e) => log(&format!("cloud: avatar: {e}")),
+    }
+}
+
+/// The people's pictures as files here ([`avatar_path`]), each fetched once; none for one that didn't come.
+// shortcut: a picture changed since stays in the folder (a few KB each), clear those not listed if it ever adds up
+pub fn faces(home: &Home, http: &(dyn Http + Send + Sync), all: &mut [api::Workspace]) {
+    for m in all.iter_mut().flat_map(|w| w.members.iter_mut()) {
+        m.picture = m.picture.take().and_then(|url| { fetch_avatar(home, http, &url); let p = avatar_path(home, &url); p.exists().then(|| p.to_string_lossy().into_owned()) });
     }
 }
 

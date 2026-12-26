@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering as Atomic};
 
 /// The order names sort in: one per interface language that sorts its own way
-/// (French as English).
+/// (French and Thai as English).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Collation { En, Zh, ZhTw, Ja, Ko, Es, Ar, Tr, Vi }
 
@@ -95,6 +95,17 @@ impl Table {
         }
     }
 
+    /// `rank` with room between: the Thai vowels written above and below a letter, combining marks the
+    /// tables skip, are letters to a Thai dictionary, in their Unicode order around า (กา กิ กี กู).
+    fn weight(&self, c: char) -> u32 {
+        let after = |vowel: char, n: u32| self.rank(vowel) as u32 * 16 + n;
+        match c {
+            '\u{0E31}' => after('\u{0E30}', 1),
+            '\u{0E33}'..='\u{0E3A}' => after('\u{0E32}', c as u32 - 0x0E32),
+            _ => after(c, 0),
+        }
+    }
+
     /// A digit's value, any form that sorts as one (ASCII, full-width, Arabic-Indic…).
     fn digit(&self, rank: u16) -> Option<u8> {
         if rank == 0 { return None }
@@ -117,15 +128,15 @@ pub fn cmp(a: &str, b: &str) -> Ordering { cmp_in(collation(), a, b) }
 pub fn cmp_in(lang: Collation, a: &str, b: &str) -> Ordering {
     let t = table(lang);
     // Each character as (rank, digit value), the skipped ones left out.
-    let keys = |s: &str| -> Vec<(u16, Option<u8>)> { s.chars().map(|c| t.rank(c)).filter(|r| *r != 0).map(|r| (r, t.digit(r))).collect() };
+    let keys = |s: &str| -> Vec<(u32, Option<u8>)> { thai_order(s).map(|c| (t.weight(c), t.digit(t.rank(c)))).filter(|k| k.0 != 0).collect() };
     let (x, y) = (keys(a), keys(b));
     let (mut i, mut j) = (0, 0);
     while i < x.len() && j < y.len() {
         if x[i].1.is_some() && y[j].1.is_some() {
-            let run = |s: &[(u16, Option<u8>)], k: usize| { let mut e = k; while e < s.len() && s[e].1.is_some() { e += 1; } e };
+            let run = |s: &[(u32, Option<u8>)], k: usize| { let mut e = k; while e < s.len() && s[e].1.is_some() { e += 1; } e };
             let (ei, ej) = (run(&x, i), run(&y, j));
             // The value: without leading zeros, more digits is more, then digit by digit.
-            let sig = |s: &[(u16, Option<u8>)]| { let z = s.iter().take_while(|c| c.1 == Some(0)).count(); s[z..].iter().map(|c| c.1.unwrap_or(0)).collect::<Vec<_>>() };
+            let sig = |s: &[(u32, Option<u8>)]| { let z = s.iter().take_while(|c| c.1 == Some(0)).count(); s[z..].iter().map(|c| c.1.unwrap_or(0)).collect::<Vec<_>>() };
             let (p, q) = (sig(&x[i..ei]), sig(&y[j..ej]));
             let o = p.len().cmp(&q.len()).then_with(|| p.cmp(&q));
             if o != Ordering::Equal { return o }
@@ -138,6 +149,20 @@ pub fn cmp_in(lang: Collation, a: &str, b: &str) -> Ordering {
         j += 1;
     }
     (x.len() - i).cmp(&(y.len() - j)).then_with(|| a.cmp(b))
+}
+
+/// A Thai vowel written before its consonant (เ แ โ ใ ไ) sorts after it: เกม with ก.
+fn thai_order(s: &str) -> impl Iterator<Item = char> + '_ {
+    let mut chars = s.chars();
+    let mut held = None;
+    std::iter::from_fn(move || {
+        if let Some(c) = held.take() { return Some(c) }
+        let c = chars.next()?;
+        if !matches!(c, '\u{0E40}'..='\u{0E44}') { return Some(c) }
+        let Some(next) = chars.next() else { return Some(c) };
+        held = Some(c);
+        Some(next)
+    })
 }
 
 #[cfg(test)]
@@ -206,6 +231,12 @@ mod tests {
         }
     }
 
+    /// Dictionary order: by the consonant, whichever side its vowel is written on.
+    #[test]
+    fn thai_sorts_by_consonant() {
+        assert_eq!(sorted(&["แมว", "หมู", "ไทย", "เกม", "ขา", "กู", "กี", "กา", "กัน", "ท้อง", "เ", "บทที่ 10", "บทที่ 2"]), ["กัน", "กา", "กี", "กู", "เกม", "ขา", "ท้อง", "ไทย", "บทที่ 2", "บทที่ 10", "แมว", "หมู", "เ"]);
+    }
+
     #[test]
     fn every_language_has_its_table() {
         for lang in super::Collation::ALL {
@@ -214,6 +245,7 @@ mod tests {
             assert!(t.rank('a') > t.rank('9') && t.rank('9') > t.rank('_'), "{lang:?}");
         }
         assert_eq!(Collation::of("fr"), Collation::En);
+        assert_eq!(Collation::of("th"), Collation::En);
         assert_eq!(Collation::of("zh-TW"), Collation::ZhTw);
     }
 }

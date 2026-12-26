@@ -9,6 +9,10 @@ Google stood in for (DEV_AUTH: the code `dev:<email>` is that person at corp.tes
            Team with both in it comes down
   edit     what Ann adds is the owner's too
   later    so is a file of the owner's Ann's
+  view     the owner gives Ann Can view on Product (People & access): its pages refuse her typing, a file she adds stays
+           on her computer, and the owner's next file still comes
+  private  Product for nobody but those given it: Ann's copy stays where it is and stops syncing
+  suspend  Ann suspended is signed out, her files kept
 
 Everything is in a temporary folder with a temporary HOME; QUIET_KEEP_TEST_DIRS=1 keeps the screenshots.
 """
@@ -18,6 +22,7 @@ from pathlib import Path
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import time
 import urllib.parse
@@ -124,6 +129,38 @@ try:
     run(ann, "later", "wait 6000\nshot later")
     assert plan.with_name("Later.md").read_text() == "from the owner\n"
     print("later ok")
+
+    def api(method, path, body=None, token=None):
+        r = urllib.request.Request(BASE + path, None if body is None else json.dumps(body).encode(), {"Quiet-Protocol": "1", "Content-Type": "application/json", **({"Authorization": f"Bearer {token}"} if token else {})}, method=method)
+        return json.load(urllib.request.urlopen(r, timeout=20))
+    key = api("POST", "/v1/auth/pair", {"secret": KEY, "device_id": "id-check", "device_name": "check", "platform": "macos"})["token"]
+    product = next(l["id"] for l in api("GET", "/v1/libraries", token=key)["libraries"] if l["name"] == "Product")
+    head = lambda: api("GET", f"/v1/libraries/{product}/head", token=key)
+    run(boss, "access", f"resize 1300 1300\n{sync}wait 1500\nanchor sync-go-people\nwait 600\nshot people\nanchor access-{product}\nwait 1500\nshot access\nanchor access-ann@corp.test\nwait 500\nshot menu\nrow Can view\nwait 2000\nmove 5 1200\nwait 300\nshot given")
+    assert api("GET", f"/v1/libraries/{product}/access", token=key) == {"everyone": "edit", "people": [{"email": "ann@corp.test", "level": "view"}]}
+    run(ann, "told", "wait 5000")
+    was = head()
+    plan.with_name("Sneak.md").write_text("Ann's, not to go up\n")
+    run(ann, "view", "wait 5000\nrow Plan\nwait 900\nclick 800 500\ntype x\nwait 600\nshot refused\nwait 3000")
+    assert plan.read_text() == "the plan\n" and head() == was, (plan.read_text(), was, head())
+    assert plan.stat().st_flags & stat.UF_IMMUTABLE, "the files a viewer has are marked as locked ones are"
+    (boss[0] / "docs/Product/Last.md").write_text("still comes\n")
+    (boss[0] / "docs/Product/Later.md").write_text("changed by the owner\n")
+    run(boss, "view", "wait 6000")
+    assert not (boss[0] / "docs/Product/Sneak.md").exists()
+    run(ann, "last", "wait 6000")
+    assert plan.with_name("Last.md").read_text() == "still comes\n" and plan.with_name("Later.md").read_text() == "changed by the owner\n" and plan.with_name("Sneak.md").exists()
+    print("view ok")
+
+    api("PATCH", f"/v1/libraries/{product}/access", {"everyone": "none", "people": {"ann@corp.test": None}}, key)
+    run(ann, "private", f"wait 5000\n{sync}wait 1000\nshot private")
+    assert plan.read_text() == "the plan\n" and not plan.stat().st_flags & stat.UF_IMMUTABLE
+    print("private ok")
+
+    api("PUT", "/v1/workspaces/w_company/members/ann%40corp.test", {"role": "suspended"}, key)
+    run(ann, "suspended", f"wait 5000\n{sync}wait 1000\nshot suspended")
+    assert plan.read_text() == "the plan\n"
+    print("suspend ok")
 finally:
     server.terminate()
     try: server.wait(20)

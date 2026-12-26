@@ -296,7 +296,7 @@ impl Workspace {
         // One of 同步's own pages (Esc, a phone's 返回): back to its home first.
         let (page, index, phone) = { let s = self.settings.read(cx); (s.settings_page, s.settings_index, s.settings_phone.get()) };
         if self.view == View::Settings && page == Page::Sync && crate::cloud::Cloud::view(cx).sub.is_some() {
-            crate::cloud::Cloud::set_view(cx, |v| v.sub = None);
+            crate::cloud::Cloud::set_view(cx, |v| v.sub = v.sub.and_then(|s| s.parent()));
             self.settings.update(cx, |s, cx| { s.pref_menu = None; cx.notify() });
             return cx.notify();
         }

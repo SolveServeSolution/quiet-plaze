@@ -491,6 +491,7 @@ async function dropLibrary(a: Account, user: string, id: string): Promise<boolea
     // The history index's rows from before it moved into the library's Durable Object (versions.ts).
     const r = await env.DB.prepare("DELETE FROM file_versions WHERE rowid IN (SELECT rowid FROM file_versions WHERE library_id = ? LIMIT 5000)").bind(id).run();
     if ((r.meta.changes ?? 0) < 5000) {
+      await env.DB.prepare("DELETE FROM library_access WHERE library_id = ?").bind(id).run();
       await env.DB.prepare("DELETE FROM libraries WHERE id = ? AND user_id = ?").bind(id, user).run();
       return true;
     }

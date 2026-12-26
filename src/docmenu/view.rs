@@ -303,7 +303,7 @@ pub(crate) fn sheet(m: &Shown, to: &OnAct) -> AnyElement {
     ];
     // 锁定 / 解锁 (lock_ui.rs); locked through its folder: says so, and unlocks that
     let (lock_id, locked) = (id.to_string(), m.store.lock_of(id));
-    tiles.push(tile("ds-lock", "lock", if locked.is_some() { crate::l10n::tr("解锁", "Unlock") } else { crate::l10n::tr("锁定", "Lock") }.into(), locked.is_some())
+    tiles.push(tile("ds-lock", "lock", if locked == Some(crate::store::LockedBy::ViewOnly) { crate::l10n::tr("只能查看", "View only") } else if locked.is_some() { crate::l10n::tr("解锁", "Unlock") } else { crate::l10n::tr("锁定", "Lock") }.into(), locked.is_some())
         .on_click(ask(to, Act::Lock(lock_id))).into_any_element());
     if !board { tiles.push(tile("ds-find", "text-search", crate::l10n::tr("查找", "Find").into(), false)
         .on_click(ask(to, Act::Find)).into_any_element()); }

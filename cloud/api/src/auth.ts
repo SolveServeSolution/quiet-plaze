@@ -114,13 +114,13 @@ async function tradeCode(env: Env, b: Partial<GoogleCode>): Promise<{ id_token: 
  * A self-hosted server's sign-in (team.ts), by the app's code only: `admit` says who the person is here, or refuses.
  * An owner gets a session of `OWNER`'s; anyone else an account of their own, which holds nothing.
  */
-export async function signInTeam(env: Env, req: Request, admit: (id: Identity) => { id: string; email: string; name: string; picture: string | null; plan: string } | null): Promise<SignedIn> {
+export async function signInTeam(env: Env, req: Request, admit: (id: Identity) => Promise<{ id: string; email: string; name: string; picture: string | null; plan: string } | null>): Promise<SignedIn> {
   const ip = clientIp(req);
   await limitSignIn(env, ip);
   const b = await body<GoogleSignIn & Partial<GoogleCode>>(req), app = req.headers.get(P.headers.app) ?? "";
   const t = await tradeCode(env, b);
   const id = await google(env, t.id_token, t.nonce);
-  const as = admit(id);
+  const as = await admit(id);
   return as ? newSession(env, as, b, app, ip, " google") : open(env, "google", { ...id, join: false }, b, app, ip);
 }
 

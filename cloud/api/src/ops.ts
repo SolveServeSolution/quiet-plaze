@@ -23,7 +23,7 @@ export function library(r: any, workspace?: string): LibraryBody {
   const out: LibraryBody = { id: r.id, name: r.name, format: r.format, head: r.head ?? null, created: r.created_at, updated: r.updated_at, bytes: r.bytes ?? 0, files: r.files ?? 0 };
   // Only for an encrypted library: a plaintext one reads as before.
   if (r.enc && r.enc !== "none") Object.assign(out, { enc: r.enc, meta: r.meta ?? null, plaintext_purged: r.plaintext_purged_at ?? null });
-  else if (workspace ?? r.workspace_id) out.workspace = workspace ?? r.workspace_id;
+  else if (workspace ?? r.workspace_id) Object.assign(out, { workspace: workspace ?? r.workspace_id, ...(r.access === "none" ? { private: true } : {}) });
   return out;
 }
 

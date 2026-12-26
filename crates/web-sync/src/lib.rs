@@ -207,6 +207,11 @@ mod bind {
             let moves: Vec<Value> = self.w.follow_names(&libs).into_iter().map(|(id, from, to)| json!({ "id": id, "from": from, "to": to })).collect();
             Value::Array(moves).to_string()
         }
+        /// Collections open here and not among `libraries` any more, closed (`Worker::let_go`): `[id]`.
+        pub fn let_go(&mut self, libraries: &str) -> String {
+            let Ok(libs) = serde_json::from_str::<Vec<fdl_core::api::sync::cloud::api::Library>>(libraries) else { return "[]".into() };
+            serde_json::to_string(&self.w.let_go(&libs)).expect("encodes")
+        }
         /// Every file under `dir` here, the ones left in OPFS too.
         pub fn files_under(&self, dir: &str) -> Array { files_under(Path::new(dir)).into_iter().map(|p| JsValue::from(p.to_string_lossy().as_ref())).collect() }
         /// The folders under `dir` with nothing in them (made in OPFS too, as they are here).

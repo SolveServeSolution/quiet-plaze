@@ -253,6 +253,57 @@ fn a_clash_between_people_is_asked_about() {
     assert!(a.home.load().shared.is_empty());
 }
 
+/// Someone who may only view a shared folder: what others write comes, nothing goes up, not even this device's own
+/// bookkeeping; what changed here anyway stays here, and goes up once they may edit.
+#[test]
+fn a_viewer_takes_and_never_sends() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::with_id(&cloud, "Mac", "id-ann"), Pc::with_id(&cloud, "PC", "id-vic"));
+    a.write("周报.xml", &xml(&["one", "two"]));
+    let lib = a.on(None).library;
+    a.sync().unwrap();
+    b.on(Some(&lib));
+    let mut l = a.api().libraries().unwrap();
+    (l[0].workspace, l[0].access) = (Some("w_company".into()), Some(api::Level::View));
+    b.home.note_shared(&l);
+    b.sync().unwrap();
+    assert_eq!(b.files()["周报.xml"], a.files()["周报.xml"]);
+    let head = || a.api().libraries().unwrap()[0].head.clone();
+    let was = head();
+    b.write(".quiet/meta/id-vic/2026-12.json", "{}");
+    b.write("mine.md", "only here");
+    b.write("周报.xml", &xml(&["one", "two (Vic)"]));
+    let (done, out) = b.sync().unwrap();
+    assert!(done == Done::Synced && out.uploaded.is_empty() && out.commit.is_none() && head() == was, "{out:?}");
+    // Ann's next version still comes, put together with what is here
+    a.write("周报.xml", &xml(&["one (Ann)", "two"]));
+    a.sync().unwrap();
+    let after = head();
+    b.sync().unwrap();
+    assert!(b.files()["周报.xml"].contains("one (Ann)") && b.files()["周报.xml"].contains("two (Vic)"), "{}", b.files()["周报.xml"]);
+    assert_eq!(b.files()["mine.md"], "only here");
+    b.sync().unwrap();
+    assert_eq!(head(), after);
+    // may edit now
+    l[0].access = Some(api::Level::Edit);
+    b.home.note_shared(&l);
+    b.sync().unwrap();
+    a.sync().unwrap();
+    assert!(a.files()["周报.xml"].contains("two (Vic)") && a.files()["mine.md"] == "only here");
+}
+
+/// A server's roles and access as this build reads them, one newer than it too.
+#[test]
+fn roles_and_access_read() {
+    let role = |s: &str| serde_json::from_str::<api::Role>(&format!("\"{s}\"")).unwrap();
+    assert_eq!([role("owner"), role("admin"), role("member"), role("viewer"), role("suspended"), role("auditor")], [api::Role::Owner, api::Role::Admin, api::Role::Member, api::Role::Viewer, api::Role::Suspended, api::Role::Viewer]);
+    let a: api::LibraryAccess = serde_json::from_str(r#"{"everyone":"some","people":[{"email":"a@b.c","level":"manage"}]}"#).unwrap();
+    assert_eq!((a.everyone, a.people[0].level), (api::Everyone::None, api::Level::Manage));
+    let c = api::ChangeAccess { everyone: None, people: [("a@b.c".to_string(), None)].into() };
+    assert_eq!(serde_json::to_string(&c).unwrap(), r#"{"people":{"a@b.c":null}}"#);
+    assert_eq!(api::member_path("Ann+x/y@corp.test"), "/v1/workspaces/w_company/members/Ann%2Bx%2Fy%40corp.test");
+}
+
 /// Both changed the same paragraph while online (B's edit a minute old): no one is asked, the later
 /// write's paragraph is everywhere, and the one it replaced is in the history to take back. A small
 /// clash made offline goes the same way.

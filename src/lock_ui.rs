@@ -17,6 +17,7 @@ use gpui::*;
 pub(crate) fn message(e: &anyhow::Error) -> Option<String> {
     let l = e.chain().find_map(|e| e.downcast_ref::<Locked>())?;
     Some(match l.by {
+        LockedBy::ViewOnly => crate::localized_format!("「{}」只能查看，不能修改", "You can view “{}” but not change it.", if l.folder.is_empty() { l.title.clone() } else { l.folder.clone() }),
         LockedBy::Own => crate::localized_format!("「{}」已锁定，解锁后才能修改", "“{}” is locked. Unlock it to make changes.", l.title),
         LockedBy::Folder(_) | LockedBy::Top => crate::localized_format!("「{}」所在的文件夹「{}」已锁定，解锁后才能修改", "“{}” is in the locked folder “{}”. Unlock the folder to make changes.", l.title, l.folder),
     })
@@ -25,7 +26,7 @@ pub(crate) fn message(e: &anyhow::Error) -> Option<String> {
 /// What unlocks `id`: itself, the folder holding it, or its top-level folder's row.
 fn unlocks(store: &SharedStore, id: &str, by: &LockedBy) -> String {
     match by {
-        LockedBy::Own => id.to_string(),
+        LockedBy::Own | LockedBy::ViewOnly => id.to_string(),
         LockedBy::Folder(f) => f.clone(),
         LockedBy::Top => store.top_of(id).map(|k| crate::shared_store::top_row(&k)).unwrap_or_else(|| id.to_string()),
     }
@@ -34,6 +35,7 @@ fn unlocks(store: &SharedStore, id: &str, by: &LockedBy) -> String {
 /// A 「…」 menu's row: 锁定, or 解锁. One locked through its folder shows 解锁 greyed, saying why.
 pub(crate) fn lock_row(key: &'static str, id: &str, store: &SharedStore, window: AnyWindowHandle) -> MenuItem {
     let by = store.lock_of(id);
+    if by == Some(LockedBy::ViewOnly) { return MenuItem::new(key).icon("lock").label(crate::l10n::label(tr("只能查看", "View only"))).disabled(true) }
     let row = MenuItem::new(key).icon(if by.is_some() { "lock-open" } else { "lock" }).label(crate::l10n::label(if by.is_some() { tr("解锁", "Unlock") } else { tr("锁定", "Lock") }));
     match by {
         Some(LockedBy::Own) | None => { let (id, on) = (id.to_string(), by.is_none()); row.on_click(move |_, _, cx| ask(window, Ask::SetLocked { id: id.clone(), on }, cx)) }
@@ -44,6 +46,10 @@ pub(crate) fn lock_row(key: &'static str, id: &str, store: &SharedStore, window:
 /// 已锁定 for a change to `id`, with what unlocks it; true when it is locked (the change stops).
 pub(crate) fn refuse(store: &SharedStore, id: &str, window: AnyWindowHandle, cx: &mut App) -> bool {
     let Some(by) = store.lock_of(id) else { return false };
+    if by == LockedBy::ViewOnly {
+        crate::design::toast::show(window, Toast::new(ToastKind::Info, tr("只能查看", "View only")).description(tr("你可以阅读这个合集，不能修改", "You can read this collection but not change it")), cx);
+        return true
+    }
     let target = unlocks(store, id, &by);
     let (desc, label) = match by {
         LockedBy::Own => (tr("解锁后才能编辑、重命名、移动或删除", "Unlock it to edit, rename, move or delete it"), tr("解锁", "Unlock")),
@@ -77,7 +83,7 @@ pub(crate) fn lock_button(id: &str, store: &SharedStore, window: AnyWindowHandle
     let own = by == LockedBy::Own;
     let (id, store) = (id.to_string(), store.clone());
     Some(crate::design::Button::ghost("doc-lock").sized(crate::design::ButtonSize::Xs).icon("lock")
-        .tip(if own { tr("已锁定，点击解锁", "Locked — click to unlock") } else { tr("随所在的文件夹锁定", "Locked with its folder") }, None)
+        .tip(if by == LockedBy::ViewOnly { tr("只能查看", "View only") } else if own { tr("已锁定，点击解锁", "Locked — click to unlock") } else { tr("随所在的文件夹锁定", "Locked with its folder") }, None)
         .on_click(move |_, _, cx| if own { ask(window, Ask::SetLocked { id: id.clone(), on: false }, cx) } else { refuse(&store, &id, window, cx); })
         .into_any_element())
 }
