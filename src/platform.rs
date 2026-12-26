@@ -196,6 +196,18 @@ pub fn set_show_file(show: fn(&std::path::Path, Option<&str>)) { let _ = SHOW_FI
 #[cfg(target_family = "wasm")]
 pub fn show_file(path: &std::path::Path, save: Option<&str>) { if let Some(show) = SHOW_FILE.get() { show(path, save) } }
 
+/// The browser: a PDF or Word file as a page for a frame in a note (`editor::web_frame`), read as
+/// `show_file` reads it. Its `blob:` address (the frame's to let go of) and whether it is markup, to
+/// be kept in a sandbox.
+#[cfg(target_family = "wasm")]
+pub type FilePage = fn(std::path::PathBuf, Box<dyn FnOnce(String, bool)>);
+#[cfg(target_family = "wasm")]
+static FILE_PAGE: std::sync::OnceLock<FilePage> = std::sync::OnceLock::new();
+#[cfg(target_family = "wasm")]
+pub fn set_file_page(page: FilePage) { let _ = FILE_PAGE.set(page); }
+#[cfg(target_family = "wasm")]
+pub fn file_page(path: std::path::PathBuf, then: Box<dyn FnOnce(String, bool)>) { if let Some(page) = FILE_PAGE.get() { page(path, then) } }
+
 /// Quitting to restart into another version (`update`): what is left of a sync is not waited for, as
 /// the new version takes it up at once (`cloud::runtime::Runtime::quit`).
 pub static RESTARTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

@@ -4,7 +4,7 @@
 //! the rest scrolled inside. A mention (链接视图) turns into either and back, as Feishu's doc links
 //! do (`Core::inline_to_embed`, `embed_to_inline`). The block holds the mention; in a Markdown
 //! file, the words `![[page]]` (`markdown::wiki_page_embeds`). A preview inside a preview is a card.
-//! A link to a Google Docs, Sheets or Slides file turns into the same two: its card, and Google's own
+//! A link to a Google Docs, Sheets, Slides or Drive file (or a Drive folder) turns into the same two: its card, and Google's own
 //! page of it in a frame (`web_frame`).
 
 use super::core::Pos;
@@ -252,16 +252,17 @@ impl R<'_> {
         };
         let header = |big: bool| div().h(px(if big { HEADER_H } else { 24. })).flex().items_center().gap(px(8.))
             .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().child(match &google {
-                Some((_, g)) => super::file::type_icon(match g.kind { GoogleKind::Docs => Kind::Word, GoogleKind::Sheets => Kind::Excel, GoogleKind::Slides => Kind::Ppt }, 20.).into_any_element(),
+                Some((_, g)) if g.kind == GoogleKind::Folder => crate::ui::icon("folder", 18., Theme::icon()).into_any_element(),
+                Some((_, g)) => super::file::type_icon(match g.kind { GoogleKind::Docs => Kind::Word, GoogleKind::Sheets => Kind::Excel, GoogleKind::Slides => Kind::Ppt, _ => Kind::Other }, 20.).into_any_element(),
                 None => page_icon(&emoji, board, 16.),
             }))
             .child(div().id(("emb-title", id.0 as usize)).flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap()
                 .text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(if gone { Theme::text_disabled() } else { Theme::text() })
                 .when(!gone, |d| d.cursor_pointer().on_mouse_down(MouseButton::Left, cx.listener(open)))
                 .child(ui_text(title.clone())));
-        let start = match google.as_ref().map(|(_, g)| g.kind) { Some(GoogleKind::Docs) => 520., Some(GoogleKind::Sheets) => 480., Some(GoogleKind::Slides) => width * 9. / 16. + HEADER_H, None => START_H };
+        let start = match google.as_ref().map(|(_, g)| g.kind) { Some(GoogleKind::Docs | GoogleKind::File | GoogleKind::Folder) => 520., Some(GoogleKind::Sheets) => 480., Some(GoogleKind::Slides) => width * 9. / 16. + HEADER_H, None => START_H };
         let preview = match &google {
-            Some((_, g)) => (super::web_frame::SHOWN && !ed.embedded && !ed.preview).then(|| super::web_frame::WebFrame { key: id.0, url: g.embed_url(), title: title.clone().into() }.into_any_element()),
+            Some((_, g)) => (super::web_frame::SHOWN && !ed.embedded && !ed.preview).then(|| super::web_frame::WebFrame { key: id.0, page: super::web_frame::Page::Url(g.embed_url()), title: title.clone().into() }.into_any_element()),
             None => ed.embeds.previews.get(&id).map(|p| p.editor.clone().into_any_element()),
         }.filter(|_| view == FileView::Preview && !self.ghost);
         let frame = div().id(("embed", id.0 as usize)).group(group.clone()).relative().w(px(width)).rounded(px(RADIUS)).border_1().border_color(rim).bg(Theme::bg_body());
@@ -301,7 +302,7 @@ impl R<'_> {
             // 卡片视图 (and a preview in a preview, or before its page is read): icon, title, first lines
             None => {
                 let excerpt = doc.as_ref().and_then(|d| ed.embeds.excerpts.get(d)).map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|s| !s.is_empty())
-                    .or_else(|| google.as_ref().map(|(url, g)| if b.text.text == *url { "docs.google.com".into() } else { g.kind.label().to_string() }));
+                    .or_else(|| google.as_ref().map(|(url, g)| if b.text.text == *url { g.kind.host().into() } else { g.kind.label().to_string() }));
                 frame.px(px(14.)).py(px(10.)).flex().items_start().gap(px(8.))
                     .when(!gone && !self.ghost, |d| d.cursor_pointer().on_mouse_down(MouseButton::Left, cx.listener(move |e, ev: &MouseDownEvent, window, cx| if ev.click_count == 2 || e.read_only { open(e, &MouseDownEvent { click_count: 1, ..ev.clone() }, window, cx) })))
                     .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))

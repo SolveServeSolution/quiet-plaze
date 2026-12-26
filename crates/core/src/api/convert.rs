@@ -7,7 +7,7 @@ pub mod paste { pub use crate::paste::{Off, markdown_to_blocks, md_inline}; }
 pub mod siyuan {
     pub use crate::siyuan::{DataTables, Labels, Ref, Report, import, markdown_text, markdown_times, open, recognizes};
     /// A `.sy.zip` packed (tests make one).
-    pub mod zip { pub use crate::siyuan::zip::pack; }
+    pub mod zip { pub use crate::zip::pack; }
 }
 
 use crate::model::Document;

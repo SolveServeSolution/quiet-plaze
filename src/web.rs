@@ -249,14 +249,45 @@ fn shown_as(path: &std::path::Path) -> Option<&'static str> {
     })
 }
 
-/// An attachment for the browser: shown in a tab of its own (PDFs in its viewer), or saved under
+/// The bytes of `path`: here already, or fetched (the account's through the sync worker).
+async fn bytes_of(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    if let Ok(b) = fdl_core::vfs::read(path) { return Ok(b) }
+    match fdl_core::vfs::lazy_url(path) {
+        Some(url) if crate::platform::web_client() => crate::cloud::web::read_kept(&url).await,
+        Some(url) => fetch(&url).await,
+        None => Err(format!("{}: not here", path.display())),
+    }
+}
+
+fn blob_of(bytes: &[u8], mime: &str) -> Option<web_sys::Blob> {
+    let opts = web_sys::BlobPropertyBag::new();
+    opts.set_type(mime);
+    web_sys::Blob::new_with_u8_array_sequence_and_options(&js_sys::Array::of1(&js_sys::Uint8Array::from(bytes)), &opts).ok()
+}
+
+const PAGE: &str = "text/html;charset=utf-8";
+fn is_word(path: &std::path::Path) -> bool { path.extension().is_some_and(|e| e.eq_ignore_ascii_case("docx")) }
+
+/// `platform::file_page`: a PDF as it is, for the browser's viewer; a Word file as `docx` reads it.
+fn file_page(path: std::path::PathBuf, then: Box<dyn FnOnce(String, bool)>) {
+    wasm_bindgen_futures::spawn_local(async move {
+        let bytes = match bytes_of(&path).await { Ok(b) => b, Err(e) => return log::warn!("{e}") };
+        let word = is_word(&path);
+        let bytes = if word { fdl_core::docx::to_html(&bytes, "").unwrap_or_else(|| format!("<body style=\"font:14px system-ui;color:#777;text-align:center;padding-top:80px\">{}", crate::l10n::tr("这个文件不能预览", "This file can’t be previewed"))).into_bytes() } else { bytes };
+        let url = blob_of(&bytes, if word { PAGE } else { "application/pdf" }).and_then(|b| web_sys::Url::create_object_url_with_blob(&b).ok());
+        if let Some(url) = url { then(url, word) }
+    });
+}
+
+/// An attachment for the browser: shown in a tab of its own (PDFs in its viewer, Word files as `docx` reads them), or saved under
 /// `save` (its downloads, or where it asks), as a `blob:` link; one it can't show is saved. A
 /// picture the page hasn't read yet is read first (its tab opened meanwhile, while the click
 /// still counts as one).
 pub fn show_file(path: &std::path::Path, save: Option<&str>) {
     let Some(w) = web_sys::window() else { return };
     let name = save.map(str::to_string).unwrap_or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-    let mime = shown_as(path);
+    let word = save.is_none() && is_word(path);
+    let mime = if word { Some(PAGE) } else { shown_as(path) };
     let save = save.is_some() || mime.is_none();
     let now = fdl_core::vfs::read(path).ok();
     // one tab per file: opening it again brings that tab back with the file as it is now
@@ -264,19 +295,13 @@ pub fn show_file(path: &std::path::Path, save: Option<&str>) {
     let tab = if now.is_none() && !save { w.open_with_url_and_target("", &target).ok().flatten() } else { None };
     let path = path.to_path_buf();
     wasm_bindgen_futures::spawn_local(async move {
-        let bytes = match now {
-            Some(b) => Ok(b),
-            None => match fdl_core::vfs::lazy_url(&path) {
-                Some(url) if crate::platform::web_client() => crate::cloud::web::read_kept(&url).await,
-                Some(url) => fetch(&url).await,
-                None => Err(format!("{}: not here", path.display())),
-            },
-        };
+        let bytes = match now { Some(b) => Ok(b), None => bytes_of(&path).await };
         let bytes = match bytes { Ok(b) => b, Err(e) => { log::warn!("{e}"); if let Some(t) = tab { let _ = t.close(); } return } };
-        let opts = web_sys::BlobPropertyBag::new();
-        opts.set_type(if save { "application/octet-stream" } else { mime.unwrap_or_default() });
-        let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(&bytes[..]));
-        let Ok(blob) = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts) else { return };
+        let read = if word { fdl_core::docx::to_html(&bytes, &name) } else { None };
+        // one that can't be read is saved, as other files the browser can't show
+        let (save, bytes) = (save || word && read.is_none(), read.map_or(bytes, String::into_bytes));
+        let tab = if save && let Some(t) = &tab { let _ = t.close(); None } else { tab };
+        let Some(blob) = blob_of(&bytes, if save { "application/octet-stream" } else { mime.unwrap_or_default() }) else { return };
         let Ok(url) = web_sys::Url::create_object_url_with_blob(&blob) else { return };
         if save {
             let Some(d) = w.document() else { return };
@@ -313,6 +338,7 @@ async fn kept_for_view(w: &web_sys::Window, blob: &web_sys::Blob, name: &str, mi
     let at = format!("/view/{}-{}/{enc}", js_sys::Date::now() as u64, (js_sys::Math::random() * 1e9) as u64);
     let headers = web_sys::Headers::new().ok()?;
     headers.set("Content-Type", mime).ok()?;
+    if mime == PAGE { headers.set("Content-Security-Policy", "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'").ok()?; }
     headers.set("Content-Disposition", &format!("inline; filename*=UTF-8''{enc}")).ok()?;
     let init = web_sys::ResponseInit::new();
     init.set_headers(&headers);
@@ -337,6 +363,7 @@ fn run(fonts: Vec<Cow<'static, [u8]>>) {
     let http = std::sync::Arc::new(platform.fetch_http_client());
     gpui_platform_web::set_file_sink(take_files);
     crate::platform::set_show_file(show_file);
+    crate::platform::set_file_page(file_page);
     gpui_platform_web::set_save_sink(save_to);
     let app = Application::with_platform(std::rc::Rc::new(platform)).with_assets(assets::Assets);
     app.run(move |cx: &mut App| {

@@ -27,6 +27,7 @@ pub mod diff;
 pub mod disk;
 pub mod doc_stats;
 pub mod drop_later;
+pub mod docx;
 pub mod docxml;
 pub mod feishu_link;
 pub mod doc_kind;
@@ -91,5 +92,6 @@ pub mod api;
 pub mod writers;
 pub mod whiteboard;
 pub mod top_folders;
+pub mod zip;
 #[cfg(not(target_family = "wasm"))]
 pub mod zip_export;

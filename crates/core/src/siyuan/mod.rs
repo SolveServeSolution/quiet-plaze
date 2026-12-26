@@ -11,7 +11,6 @@ mod av;
 mod markdown;
 #[cfg(any(not(target_family = "wasm"), feature = "web-sqlite"))]
 mod table;
-pub mod zip;
 #[cfg(test)]
 mod tests;
 
@@ -195,7 +194,7 @@ pub fn open(path: &Path) -> anyhow::Result<Source> {
         let bytes = crate::vfs::read_bounded(path, ZIP_LIMIT)?;
         let dir = crate::vfs::temp_dir().join(format!("quiet-md-siyuan-{}", uuid::Uuid::new_v4()));
         src.unpacked = Some(dir.clone());
-        zip::unpack(&bytes, &dir)?;
+        crate::zip::unpack(&bytes, &dir)?;
         // The export's one folder (`<notebook or document>/`), else the zip's top.
         let dirs: Vec<PathBuf> = crate::vfs::read_dir(&dir)?.flatten().map(|e| e.path()).filter(|p| p.fs_is_dir()).collect();
         let base = if dirs.len() == 1 && sy_files(&dir).is_empty() { dirs[0].clone() } else { dir.clone() };

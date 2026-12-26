@@ -498,7 +498,7 @@ fn a_sy_zip_export_imports_like_its_notebook() {
     let dir = crate::vfs::TestDir::new("qmd-siyuan-zip");
     crate::vfs::create_dir_all(&dir).unwrap();
     let zip_path = dir.join("读书笔记.sy.zip");
-    crate::vfs::write(&zip_path, zip::pack(&refs)).unwrap();
+    crate::vfs::write(&zip_path, crate::zip::pack(&refs)).unwrap();
     assert!(recognizes(&zip_path) && recognizes(&data) && recognizes(&nb) && !recognizes(&data.join("assets")));
     assert_eq!(count_docs(&data, 100), 4);
     let (lib, store, report) = import_into_new_library(&zip_path);

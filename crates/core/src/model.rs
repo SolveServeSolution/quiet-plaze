@@ -873,7 +873,7 @@ pub enum BlockKind {
     /// place (`<figure view-type><cite type="doc"/></figure>`); its 链接视图 is the @文档 mention in a
     /// paragraph it comes from. The block's text is that mention, one U+FFFC, so the library follows
     /// it as any link (a rename, a move, 反向引用); `height`: the preview's, once dragged. Or a Google
-    /// Docs, Sheets or Slides file (`<figure view-type><a href="https://docs.google.com/…"/></figure>`):
+    /// Docs, Sheets, Slides or Drive file, or a Drive folder (`<figure view-type><a href="https://docs.google.com/…"/></figure>`):
     /// the text is the link to it.
     Embed { view: FileView, height: Option<f32> },
     /// 画板 (`<whiteboard type="excalidraw">`): an Excalidraw scene, shared
@@ -1045,7 +1045,7 @@ pub struct Block {
 }
 
 /// What a 嵌入 shows (`Block::embed_target`): a page by its @文档 mention, or, in a Markdown file,
-/// by the name its `![[…]]` gives; or a Google Docs, Sheets or Slides file, by a link to it.
+/// by the name its `![[…]]` gives; or a Google Docs, Sheets, Slides or Drive file, by a link to it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EmbedTarget<'a> {
     Doc(&'a InlineDocLink),

@@ -29,6 +29,8 @@ use crate::design::Pointer;
 const PREVIEW_MAX_W: f32 = 818.;
 /// New attachments open as 预览视图 under these sizes (documents, video).
 const DOC_PREVIEW_MAX: u64 = 10 << 20;
+/// A PDF or Word file read in the page (the web build).
+const PAGE_H: f32 = 600.;
 /// Cards in the page stay crisp: radius 5 with a 1pt hairline.
 const RADIUS: f32 = 5.;
 
@@ -491,8 +493,15 @@ impl R<'_> {
                 let iw = (w - 2.).max(0.);
                 // The web build has no Quick Look: a text attachment shows its first lines.
                 let text = (cfg!(target_family = "wasm") && matches!(k, Kind::Text | Kind::Code)).then(|| ed.file.text(p)).flatten();
-                let thumb = if text.is_some() { Thumb::Failed } else { ed.file.thumb(p, k) };
+                // …and a PDF or a Word file the file itself, to read.
+                #[cfg(target_family = "wasm")]
+                let page = (!self.ghost && !ed.embedded && !ed.preview && matches!(ext_of(&f.name).as_str(), "pdf" | "docx")).then(|| super::web_frame::WebFrame { key: id.0, page: super::web_frame::Page::File(p.clone()), title: f.name.clone().into() });
+                #[cfg(not(target_family = "wasm"))]
+                let page = None::<Div>;
+                let thumb = if text.is_some() || page.is_some() { Thumb::Failed } else { ed.file.thumb(p, k) };
                 let content: AnyElement = match &thumb {
+                    // (clicks in it are its own)
+                    _ if let Some(page) = page => div().w(px(iw)).h(px(PAGE_H)).bg(Theme::bg_overlay()).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(page).into_any_element(),
                     _ if let Some(t) = text => div()
                         .w(px(iw))
                         .h(px(220.))

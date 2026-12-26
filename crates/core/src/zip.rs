@@ -1,4 +1,4 @@
-//! Unpacking a `.sy.zip` (思源's 导出 › SiYuan .sy.zip) without a zip crate:
+//! Unpacking a zip (思源's `.sy.zip`, a Word file: `docx`) without a zip crate:
 //! the central directory at the end lists each entry, whose data is stored
 //! or raw deflate (`miniz_oxide`). No Zip64: an export that large is refused.
 
@@ -9,7 +9,10 @@ fn u32_at(b: &[u8], at: usize) -> Option<usize> { Some(u32::from_le_bytes(b.get(
 
 /// The files in `zip`, as (relative path, contents). Entries that would
 /// land outside the folder (`..`, absolute paths) are skipped.
-pub fn files(zip: &[u8]) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
+pub fn files(zip: &[u8]) -> Result<Vec<(PathBuf, Vec<u8>)>, String> { files_within(zip, usize::MAX) }
+
+/// `files`, refused once they come to more than `max` bytes.
+pub fn files_within(zip: &[u8], mut max: usize) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
     // End of central directory: 22 bytes plus a comment of up to 64 KiB.
     let low = zip.len().saturating_sub(22 + 65_535);
     let end = (low..zip.len().saturating_sub(21)).rev().find(|&i| zip[i..i + 4] == [0x50, 0x4b, 0x05, 0x06]).ok_or("不是 zip 文件")?;
@@ -34,6 +37,7 @@ pub fn files(zip: &[u8]) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
         if lh[..4] != [0x50, 0x4b, 0x03, 0x04] { return Err("zip 文件已损坏".into()) }
         let start = local + 30 + u16_at(lh, 26).unwrap_or(0) + u16_at(lh, 28).unwrap_or(0);
         let data = zip.get(start..start + size).ok_or("zip 文件已损坏")?;
+        max = max.checked_sub(full.max(size)).ok_or("zip 文件太大")?;
         let bytes = match method {
             0 => data.to_vec(),
             8 => miniz_oxide::inflate::decompress_to_vec_with_limit(data, full.max(1)).map_err(|e| format!("解压失败：{e:?}"))?,
@@ -114,6 +118,7 @@ mod tests {
         assert_eq!(got[0].1, b"{\"x\":1}");
         assert_eq!(got[1].1, vec![0u8; 300]);
         assert!(super::files(b"not a zip").is_err());
+        assert!(super::files_within(&zip, 400).is_ok() && super::files_within(&zip, 299).is_err());
         assert_eq!(super::crc32(b"123456789"), 0xcbf4_3926);
     }
 }

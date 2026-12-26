@@ -1209,7 +1209,7 @@ pub fn wiki_page_embeds(blocks: &mut [Block]) {
 }
 
 /// On reading a library's Markdown page: a paragraph that is just `![title](link)` to a Google Docs,
-/// Sheets or Slides file (Obsidian's way to show a web page in a note) is a 嵌入 of it.
+/// Sheets, Slides or Drive file (Obsidian's way to show a web page in a note) is a 嵌入 of it.
 pub fn google_embeds(blocks: &mut [Block]) {
     for b in blocks.iter_mut() {
         google_embeds(&mut b.children);

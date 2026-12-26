@@ -42,6 +42,7 @@ pub(super) const STRINGS: &[super::Row] = &[
     ("添加图标", ["新增圖示", "アイコンを追加", "아이콘 추가", "Ajouter une icône", "Añadir icono", "إضافة أيقونة", "Simge Ekle", "Thêm biểu tượng", "เพิ่มไอคอน"]),
     ("添加封面", ["新增封面", "カバーを追加", "커버 추가", "Ajouter une couverture", "Añadir portada", "إضافة غلاف", "Kapak Ekle", "Thêm ảnh bìa", "เพิ่มภาพปก"]),
     ("编辑封面", ["編輯封面", "カバーを編集", "커버 편집", "Modifier la couverture", "Editar portada", "تحرير الغلاف", "Kapağı Düzenle", "Sửa ảnh bìa", "แก้ไขภาพปก"]),
+    ("这个文件不能预览", ["這個檔案無法預覽", "このファイルはプレビューできません", "이 파일은 미리 볼 수 없습니다", "Aperçu impossible pour ce fichier", "No se puede previsualizar este archivo", "لا يمكن معاينة هذا الملف", "Bu dosya önizlenemiyor", "Không thể xem trước tệp này", "ดูตัวอย่างไฟล์นี้ไม่ได้"]),
     ("移除封面", ["移除封面", "カバーを削除", "커버 제거", "Retirer la couverture", "Quitar portada", "إزالة الغلاف", "Kapağı Kaldır", "Gỡ ảnh bìa", "เอาภาพปกออก"]),
     ("取消换行", ["取消換行", "折り返さない", "줄 바꿈 해제", "Ne pas renvoyer à la ligne", "No ajustar líneas", "إلغاء التفاف الأسطر", "Satır Kaydırmayı Kapat", "Không xuống dòng", "ไม่ตัดบรรทัด"]),
     ("显示图表", ["顯示圖表", "図を表示", "다이어그램 표시", "Afficher le diagramme", "Mostrar diagrama", "إظهار المخطط", "Diyagramı Göster", "Hiện sơ đồ", "แสดงไดอะแกรม"]),

@@ -23,7 +23,7 @@
 		header {
 			Cache-Control no-store
 			X-Quiet-Shell 1
-			Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self' https: wss:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://quiet.md https://*.googleusercontent.com; font-src 'self' data:; frame-src blob: https://docs.google.com; object-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+			Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self' https: wss:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://quiet.md https://*.googleusercontent.com; font-src 'self' data:; frame-src blob: https://docs.google.com https://drive.google.com; object-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
 			X-Frame-Options DENY
 			X-Content-Type-Options nosniff
 			Referrer-Policy strict-origin-when-cross-origin
